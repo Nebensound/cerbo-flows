@@ -1,0 +1,16 @@
+#:schema https://raw.githubusercontent.com/Nebensound/pipeline/main/schemas/nebensound-declaration.json
+
+# The declaration of this repository: what it consists of and what the
+# pipeline does with it. Every field is described in
+# https://github.com/Nebensound/pipeline/blob/main/docs/declaration.md
+
+edition = 2
+
+[repo]
+# For whom the repository is meant: "public" when it is public on GitHub,
+# "internal" for the organization alone, "customer" when a customer can see
+# it.
+# No preset fits what init recognised, so only the base set runs: the checks
+# markdown, yaml, json, toml, dotenv.
+audience = "public"
+pipeline = "none"
