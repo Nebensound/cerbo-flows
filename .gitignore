@@ -1,0 +1,4 @@
+node_modules/
+.DS_Store
+# Node-RED keeps credentials in these files; they never enter the repository.
+*_cred.json
