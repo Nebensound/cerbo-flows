@@ -18,9 +18,9 @@ pipeline = "none"
 # The code of the delivery flow and its tests, run with `node --test`. The
 # build writes it into delivery/delivery.json, which the JSON check reads.
 [[exclude]]
-path   = "delivery/src"
+path = "delivery/src"
 reason = "JavaScript of the delivery flow; the pipeline's check javascript is not written yet"
 
 [[exclude]]
-path   = "delivery/test"
+path = "delivery/test"
 reason = "Tests of the delivery flow in JavaScript; the pipeline's check javascript is not written yet"
