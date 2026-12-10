@@ -1,0 +1,348 @@
+[
+  {
+    "id": "c3b0f10de11e0001",
+    "type": "subflow",
+    "name": "Delivery",
+    "info": "Brings the device to the newest release of its unit on its channel.\n\nAt the interval it looks for a newer release in the repository, fetches\nthe package, verifies its Ed25519 signature and, in mode `apply`,\ndeploys its flows. A watchdog returns to the flows before when the new\nones do not confirm. Send `check` to look at once.\n\nDocumented in `delivery/README.md` of Nebensound/cerbo-flows.",
+    "category": "",
+    "in": [
+      {
+        "x": 60,
+        "y": 80,
+        "wires": [
+          {
+            "id": "c3b0f10de11e0003"
+          }
+        ]
+      }
+    ],
+    "out": [
+      {
+        "x": 420,
+        "y": 80,
+        "wires": [
+          {
+            "id": "c3b0f10de11e0003",
+            "port": 0
+          }
+        ]
+      }
+    ],
+    "env": [
+      {
+        "name": "REPOSITORY",
+        "type": "str",
+        "value": "",
+        "ui": {
+          "label": {
+            "en-US": "Repository (owner/name)"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["str"]
+          }
+        }
+      },
+      {
+        "name": "UNIT",
+        "type": "str",
+        "value": "",
+        "ui": {
+          "label": {
+            "en-US": "Unit"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["str"]
+          }
+        }
+      },
+      {
+        "name": "CHANNEL",
+        "type": "str",
+        "value": "stable",
+        "ui": {
+          "label": {
+            "en-US": "Channel"
+          },
+          "type": "select",
+          "opts": {
+            "opts": [
+              {
+                "l": {
+                  "en-US": "stable"
+                },
+                "v": "stable"
+              },
+              {
+                "l": {
+                  "en-US": "test"
+                },
+                "v": "test"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "name": "MODE",
+        "type": "str",
+        "value": "check",
+        "ui": {
+          "label": {
+            "en-US": "Mode"
+          },
+          "type": "select",
+          "opts": {
+            "opts": [
+              {
+                "l": {
+                  "en-US": "check"
+                },
+                "v": "check"
+              },
+              {
+                "l": {
+                  "en-US": "apply"
+                },
+                "v": "apply"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "name": "INTERVAL_MINUTES",
+        "type": "num",
+        "value": "60",
+        "ui": {
+          "label": {
+            "en-US": "Interval (minutes)"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["num"]
+          }
+        }
+      },
+      {
+        "name": "CONFIRM_SECONDS",
+        "type": "num",
+        "value": "300",
+        "ui": {
+          "label": {
+            "en-US": "Confirmation time (seconds)"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["num"]
+          }
+        }
+      },
+      {
+        "name": "PUBLIC_KEYS",
+        "type": "str",
+        "value": "",
+        "ui": {
+          "label": {
+            "en-US": "Public keys (else config.json)"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["str"]
+          }
+        }
+      },
+      {
+        "name": "GITHUB_TOKEN",
+        "type": "cred",
+        "value": "",
+        "ui": {
+          "label": {
+            "en-US": "GitHub token (else config.json)"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["cred"]
+          }
+        }
+      },
+      {
+        "name": "ADMIN_URL",
+        "type": "str",
+        "value": "https://localhost:1881",
+        "ui": {
+          "label": {
+            "en-US": "Admin API"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["str"]
+          }
+        }
+      },
+      {
+        "name": "ADMIN_TOKEN",
+        "type": "cred",
+        "value": "",
+        "ui": {
+          "label": {
+            "en-US": "Admin API token (else config.json)"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["cred"]
+          }
+        }
+      },
+      {
+        "name": "ADMIN_VERIFY_TLS",
+        "type": "bool",
+        "value": "false",
+        "ui": {
+          "label": {
+            "en-US": "Verify the Admin API's certificate"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["bool"]
+          }
+        }
+      },
+      {
+        "name": "STATE_DIR",
+        "type": "str",
+        "value": "/data/home/nodered/.node-red/delivery",
+        "ui": {
+          "label": {
+            "en-US": "State folder"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["str"]
+          }
+        }
+      },
+      {
+        "name": "API_URL",
+        "type": "str",
+        "value": "https://api.github.com",
+        "ui": {
+          "label": {
+            "en-US": "GitHub API"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["str"]
+          }
+        }
+      },
+      {
+        "name": "NODE_BINARY",
+        "type": "str",
+        "value": "node",
+        "ui": {
+          "label": {
+            "en-US": "Node.js program"
+          },
+          "type": "input",
+          "opts": {
+            "types": ["str"]
+          }
+        }
+      }
+    ],
+    "meta": {},
+    "color": "#C0DEED",
+    "status": {
+      "x": 420,
+      "y": 200,
+      "wires": [
+        {
+          "id": "c3b0f10de11e0004",
+          "port": 0
+        }
+      ]
+    }
+  },
+  {
+    "id": "c3b0f10de11e0002",
+    "type": "inject",
+    "z": "c3b0f10de11e0001",
+    "name": "every minute",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "60",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "20",
+    "topic": "",
+    "payload": "tick",
+    "payloadType": "str",
+    "x": 120,
+    "y": 140,
+    "wires": [["c3b0f10de11e0003"]]
+  },
+  {
+    "id": "c3b0f10de11e0003",
+    "type": "function",
+    "z": "c3b0f10de11e0001",
+    "name": "check and apply",
+    "func": "// Generated by delivery/src/build.js from the sources in delivery/src; do not edit here.\nconst coreModule = (() => { const module = { exports: {} };\n// The decisions of the delivery flow, without input or output: which release\n// to take, whether a package verifies, what it holds and whether it may be\n// applied. Everything here is a pure function, so that it can be tested\n// outside Node-RED; the modules it needs are passed in.\n\n\"use strict\";\n\n// The type every delivered flow file must use, so that a package can never\n// take away the flow that brings the next one. It is the subflow of this\n// folder, under the fixed identifier the build gives it.\nconst DELIVERY_SUBFLOW_ID = \"c3b0f10de11e0001\";\n\n// The manifest schema this flow reads.\nconst MANIFEST_SCHEMA = 1;\n\n// A version as the pipeline writes it: `X.Y.Z` or `X.Y.Z-pre.N`, three numbers\n// without a leading zero, N from 1.\nconst NUMBER = \"(0|[1-9][0-9]*)\";\nconst VERSION = new RegExp(\n  `^${NUMBER}\\\\.${NUMBER}\\\\.${NUMBER}(?:-pre\\\\.([1-9][0-9]*))?$`,\n);\n\nfunction parseVersion(text) {\n  const match = typeof text === \"string\" ? VERSION.exec(text) : null;\n  if (!match) return null;\n  return {\n    text,\n    parts: [Number(match[1]), Number(match[2]), Number(match[3])],\n    pre: match[4] === undefined ? null : Number(match[4]),\n  };\n}\n\n// Negative when a is lower than b, positive when higher, 0 when equal. A\n// pre-release is lower than the release of the same three numbers.\nfunction compareVersions(a, b) {\n  for (let i = 0; i < 3; i += 1) {\n    if (a.parts[i] !== b.parts[i]) return a.parts[i] - b.parts[i];\n  }\n  if (a.pre === b.pre) return 0;\n  if (a.pre === null) return 1;\n  if (b.pre === null) return -1;\n  return a.pre - b.pre;\n}\n\n// The version a tag gives the unit, or null when the tag is not a release of\n// the unit. A unit's tags are `<unit>-vX.Y.Z` and `<unit>-vX.Y.Z-pre.N`.\nfunction versionOfTag(tag, unit) {\n  const prefix = `${unit}-v`;\n  if (typeof tag !== \"string\" || !tag.startsWith(prefix)) return null;\n  return parseVersion(tag.slice(prefix.length));\n}\n\n// The names of the two assets a release of the unit carries.\nfunction assetNames(tag) {\n  return { archive: `${tag}.tar.gz`, signature: `${tag}.tar.gz.sig` };\n}\n\n// The newest release of the unit that the channel may take and that is newer\n// than what runs. `releases` is the list the GitHub API returns. `stable` takes\n// full releases only; `test` takes pre-releases as well. A version the device\n// refused before is passed over, so that a broken release is not tried again\n// and again; a newer one is still taken.\nfunction selectRelease(releases, { unit, channel, current, refused }) {\n  if (channel !== \"stable\" && channel !== \"test\") {\n    throw new Error(`unknown channel \"${channel}\"; use \"stable\" or \"test\"`);\n  }\n  const running = current ? parseVersion(current) : null;\n  const passed = refused || {};\n  let best = null;\n  for (const release of releases) {\n    if (!release || release.draft) continue;\n    if (channel === \"stable\" && release.prerelease) continue;\n    const version = versionOfTag(release.tag_name, unit);\n    if (!version) continue;\n    if (Object.prototype.hasOwnProperty.call(passed, version.text)) continue;\n    if (running && compareVersions(version, running) <= 0) continue;\n    if (best && compareVersions(version, best.version) <= 0) continue;\n    const names = assetNames(release.tag_name);\n    const assets = Array.isArray(release.assets) ? release.assets : [];\n    const archive = assets.find((asset) => asset.name === names.archive);\n    const signature = assets.find((asset) => asset.name === names.signature);\n    best = {\n      tag: release.tag_name,\n      version,\n      archive,\n      signature,\n      prerelease: Boolean(release.prerelease),\n    };\n  }\n  return best;\n}\n\n// The public keys the device trusts: base64 of the 32 raw bytes of each\n// Ed25519 key, separated by commas or white space. More than one key lets a\n// key be replaced without a gap.\nfunction parsePublicKeys(text, crypto) {\n  const keys = String(text || \"\")\n    .split(/[\\s,]+/)\n    .filter((part) => part.length > 0)\n    .map((part) => {\n      const raw = Buffer.from(part, \"base64\");\n      if (raw.length !== 32) {\n        throw new Error(\"a public key is not 32 bytes of base64\");\n      }\n      return crypto.createPublicKey({\n        key: { kty: \"OKP\", crv: \"Ed25519\", x: raw.toString(\"base64url\") },\n        format: \"jwk\",\n      });\n    });\n  if (keys.length === 0) throw new Error(\"no public key is set\");\n  return keys;\n}\n\n// Whether the signature asset verifies the archive against one of the keys.\n// The asset holds the 64 bytes of the Ed25519 signature over the archive's\n// bytes, as base64 text or raw.\nfunction verifySignature(archive, signatureAsset, keys, crypto) {\n  let signature = signatureAsset;\n  if (signature.length !== 64) {\n    signature = Buffer.from(signatureAsset.toString(\"utf8\").trim(), \"base64\");\n  }\n  if (signature.length !== 64) return false;\n  return keys.some((key) => crypto.verify(null, archive, key, signature));\n}\n\n// The regular files of an uncompressed tar archive, by path. It reads the\n// ustar format with the extensions a reproducible build writes: the prefix\n// field, PAX headers and GNU long names. A path that leaves the archive is an\n// error, as is a file named twice.\nfunction readTar(buffer) {\n  const files = new Map();\n  let offset = 0;\n  let longName = null;\n  const text = (start, length) => {\n    const field = buffer.subarray(start, start + length);\n    const end = field.indexOf(0);\n    return field.subarray(0, end === -1 ? field.length : end).toString(\"utf8\");\n  };\n  while (offset + 512 <= buffer.length) {\n    const header = buffer.subarray(offset, offset + 512);\n    if (header.every((byte) => byte === 0)) break;\n    const size = parseInt(text(offset + 124, 12).trim() || \"0\", 8);\n    if (!Number.isFinite(size) || size < 0) throw new Error(\"tar: bad size\");\n    const type = String.fromCharCode(header[156] || 48);\n    const dataStart = offset + 512;\n    const data = buffer.subarray(dataStart, dataStart + size);\n    if (data.length !== size)\n      throw new Error(\"tar: archive ends inside a file\");\n    let name = text(offset, 100);\n    const prefix = buffer\n      .subarray(offset + 257, offset + 263)\n      .toString(\"latin1\")\n      .startsWith(\"ustar\")\n      ? text(offset + 345, 155)\n      : \"\";\n    if (prefix) name = `${prefix}/${name}`;\n    offset = dataStart + Math.ceil(size / 512) * 512;\n    if (type === \"x\") {\n      const path = /(?:^|\\n)\\d+ path=([^\\n]*)\\n/.exec(data.toString(\"utf8\"));\n      longName = path ? path[1] : longName;\n      continue;\n    }\n    if (type === \"L\") {\n      longName = data.toString(\"utf8\").replace(/\\0+$/, \"\");\n      continue;\n    }\n    if (longName !== null) {\n      name = longName;\n      longName = null;\n    }\n    if (type !== \"0\" && type !== \"\\0\") continue;\n    const path = name.replace(/^\\.\\//, \"\");\n    if (path.startsWith(\"/\") || path.split(\"/\").includes(\"..\")) {\n      throw new Error(`tar: path \"${name}\" leaves the archive`);\n    }\n    if (files.has(path))\n      throw new Error(`tar: \"${path}\" is in the archive twice`);\n    files.set(path, Buffer.from(data));\n  }\n  return files;\n}\n\n// The manifest of a package, checked against the release it came with.\nfunction readManifest(files, { unit, version }) {\n  const raw = files.get(\"manifest.json\");\n  if (!raw) throw new Error(\"the package has no manifest.json\");\n  let manifest;\n  try {\n    manifest = JSON.parse(raw.toString(\"utf8\"));\n  } catch (error) {\n    throw new Error(`manifest.json is not JSON: ${error.message}`);\n  }\n  if (\n    manifest === null ||\n    typeof manifest !== \"object\" ||\n    Array.isArray(manifest)\n  ) {\n    throw new Error(\"manifest.json is not an object\");\n  }\n  if (manifest.schema !== MANIFEST_SCHEMA) {\n    throw new Error(\n      `manifest schema ${manifest.schema} is not ${MANIFEST_SCHEMA}`,\n    );\n  }\n  if (manifest.unit !== unit) {\n    throw new Error(\n      `the package is for unit \"${manifest.unit}\", not \"${unit}\"`,\n    );\n  }\n  if (manifest.version !== version) {\n    throw new Error(\n      `the package carries version ${manifest.version}, its release ${version}`,\n    );\n  }\n  if (!Array.isArray(manifest.flows) || manifest.flows.length === 0) {\n    throw new Error(\"the manifest names no flow file\");\n  }\n  const modules = manifest.modules === undefined ? {} : manifest.modules;\n  if (\n    modules === null ||\n    typeof modules !== \"object\" ||\n    Array.isArray(modules)\n  ) {\n    throw new Error(\"modules in the manifest is not an object\");\n  }\n  return {\n    unit: manifest.unit,\n    version: manifest.version,\n    commit: typeof manifest.commit === \"string\" ? manifest.commit : null,\n    flows: manifest.flows,\n    modules,\n  };\n}\n\n// The flows of a package: the flow files the manifest names, one after the\n// other. They must hold nodes with unique identifiers and use the delivery\n// subflow, so that the device can still fetch the release after this one.\nfunction readFlows(files, manifest) {\n  const flows = [];\n  const ids = new Set();\n  for (const path of manifest.flows) {\n    const raw = files.get(path);\n    if (!raw) throw new Error(`the flow file ${path} is not in the package`);\n    let nodes;\n    try {\n      nodes = JSON.parse(raw.toString(\"utf8\"));\n    } catch (error) {\n      throw new Error(`${path} is not JSON: ${error.message}`);\n    }\n    if (!Array.isArray(nodes))\n      throw new Error(`${path} is not an array of nodes`);\n    for (const node of nodes) {\n      if (\n        !node ||\n        typeof node.id !== \"string\" ||\n        typeof node.type !== \"string\"\n      ) {\n        throw new Error(`${path} holds a node without id or type`);\n      }\n      if (ids.has(node.id))\n        throw new Error(`node ${node.id} is in the package twice`);\n      if (node.credentials !== undefined) {\n        throw new Error(\n          `node ${node.id} carries credentials; a package never does`,\n        );\n      }\n      ids.add(node.id);\n      flows.push(node);\n    }\n  }\n  const delivered = flows.some(\n    (node) => node.type === `subflow:${DELIVERY_SUBFLOW_ID}` && !node.d,\n  );\n  if (!delivered) {\n    throw new Error(\n      \"the flows do not use the delivery subflow; the device could not fetch the next release\",\n    );\n  }\n  return flows;\n}\n\n// The modules the manifest needs that the device lacks, and the ones it has\n// at another version. `nodes` is the answer of GET /nodes of the Admin API.\nfunction checkModules(modules, nodes) {\n  const installed = new Map();\n  for (const set of Array.isArray(nodes) ? nodes : []) {\n    if (set && typeof set.module === \"string\")\n      installed.set(set.module, set.version);\n  }\n  const missing = [];\n  const differing = [];\n  for (const [module, version] of Object.entries(modules)) {\n    if (module === \"node-red\") continue;\n    if (!installed.has(module)) missing.push(module);\n    else if (version && installed.get(module) !== version) {\n      differing.push(\n        `${module} ${installed.get(module)} (package built with ${version})`,\n      );\n    }\n  }\n  return { missing, differing };\n}\n\nmodule.exports = {\n  DELIVERY_SUBFLOW_ID,\n  MANIFEST_SCHEMA,\n  parseVersion,\n  compareVersions,\n  versionOfTag,\n  assetNames,\n  selectRelease,\n  parsePublicKeys,\n  verifySignature,\n  readTar,\n  readManifest,\n  readFlows,\n  checkModules,\n};\nreturn module.exports; })();\nconst device = (() => { const module = { exports: {} };\nconst require = (name) => { if (name === \"./core.js\") return coreModule; throw new Error(`cannot load ${name}`); };\n// The input and output of the delivery flow: it asks GitHub for the releases of\n// the unit, fetches and verifies a package, and applies its flows through the\n// Admin API of Node-RED, with a watchdog that returns to the flows before when\n// the new ones do not confirm. The modules it needs are passed in, so that the\n// same code runs in a function node and in the tests.\n\n\"use strict\";\n\nconst core = require(\"./core.js\");\n\nconst MAX_REDIRECTS = 5;\n\nfunction createDevice(modules, settings, { watchdogSource } = {}) {\n  const { fs, path, zlib, crypto, child_process: childProcess } = modules;\n  // A function node runs in a context of its own without the globals of\n  // Node.js, so URL comes in with the modules as well.\n  const { URL } = modules.url;\n  const stateFile = path.join(settings.stateDir, \"state.json\");\n  const previousFile = path.join(settings.stateDir, \"previous-flows.json\");\n  const watchdogFile = path.join(settings.stateDir, \"watchdog.js\");\n\n  // One HTTP request, following redirects. The Authorization header is not\n  // sent on to another origin: GitHub redirects an asset to storage that must\n  // not see the token.\n  function request(url, options = {}, redirects = 0) {\n    return new Promise((resolve, reject) => {\n      const target = new URL(url);\n      const client = target.protocol === \"http:\" ? modules.http : modules.https;\n      const headers = {\n        \"User-Agent\": \"nebensound-cerbo-delivery\",\n        ...(options.headers || {}),\n      };\n      const body =\n        options.body === undefined ? null : Buffer.from(options.body);\n      if (body) headers[\"Content-Length\"] = body.length;\n      const req = client.request(\n        target,\n        {\n          method: options.method || \"GET\",\n          headers,\n          rejectUnauthorized: !options.insecure,\n          timeout: options.timeoutMs || 60000,\n        },\n        (res) => {\n          const chunks = [];\n          res.on(\"data\", (chunk) => chunks.push(chunk));\n          res.on(\"error\", reject);\n          res.on(\"end\", () => {\n            const location = res.headers.location;\n            if (\n              [301, 302, 303, 307, 308].includes(res.statusCode) &&\n              location\n            ) {\n              if (redirects >= MAX_REDIRECTS) {\n                reject(new Error(`too many redirects from ${url}`));\n                return;\n              }\n              const next = new URL(location, target);\n              const nextHeaders = { ...(options.headers || {}) };\n              if (next.origin !== target.origin)\n                delete nextHeaders.Authorization;\n              resolve(\n                request(\n                  next.href,\n                  { ...options, headers: nextHeaders },\n                  redirects + 1,\n                ),\n              );\n              return;\n            }\n            resolve({\n              status: res.statusCode,\n              headers: res.headers,\n              body: Buffer.concat(chunks),\n            });\n          });\n        },\n      );\n      req.on(\"timeout\", () =>\n        req.destroy(new Error(`timeout on ${target.origin}`)),\n      );\n      req.on(\"error\", reject);\n      if (body) req.write(body);\n      req.end();\n    });\n  }\n\n  function github(url, accept) {\n    const headers = { Accept: accept, \"X-GitHub-Api-Version\": \"2022-11-28\" };\n    if (settings.token) headers.Authorization = `Bearer ${settings.token}`;\n    return request(url, { headers });\n  }\n\n  function admin(route, options = {}) {\n    const headers = {\n      \"Node-RED-API-Version\": \"v1\",\n      ...(options.headers || {}),\n    };\n    if (settings.adminToken)\n      headers.Authorization = `Bearer ${settings.adminToken}`;\n    return request(`${settings.adminUrl.replace(/\\/$/, \"\")}${route}`, {\n      ...options,\n      headers,\n      insecure: settings.adminInsecure,\n    });\n  }\n\n  function expectOk(response, what) {\n    if (response.status < 200 || response.status > 299) {\n      const text = response.body.toString(\"utf8\").slice(0, 200);\n      throw new Error(`${what} answered ${response.status}: ${text}`);\n    }\n    return response;\n  }\n\n  function loadState() {\n    try {\n      return JSON.parse(fs.readFileSync(stateFile, \"utf8\"));\n    } catch (error) {\n      if (error.code === \"ENOENT\")\n        return { current: null, pending: null, refused: {} };\n      throw error;\n    }\n  }\n\n  function writeAtomic(file, text) {\n    fs.mkdirSync(settings.stateDir, { recursive: true });\n    const temporary = `${file}.tmp`;\n    fs.writeFileSync(temporary, text);\n    fs.renameSync(temporary, file);\n  }\n\n  function saveState(state) {\n    writeAtomic(stateFile, `${JSON.stringify(state, null, 2)}\\n`);\n  }\n\n  function finish(state, outcome) {\n    const result = { ...outcome, at: new Date(settings.now()).toISOString() };\n    state.lastResult = result;\n    saveState(state);\n    return result;\n  }\n\n  // Fetches, verifies and unpacks the package of a release. Throws with the\n  // reason when anything about it is wrong.\n  async function fetchPackage(release) {\n    if (!release.archive || !release.signature) {\n      const names = core.assetNames(release.tag);\n      // Assets can still be attached to a release, so this is not a refusal.\n      throw new Error(\n        `release ${release.tag} lacks ${names.archive} or ${names.signature}`,\n      );\n    }\n    const keys = core.parsePublicKeys(settings.publicKeys, crypto);\n    const archive = expectOk(\n      await github(release.archive.url, \"application/octet-stream\"),\n      `the asset ${release.archive.name}`,\n    ).body;\n    const signature = expectOk(\n      await github(release.signature.url, \"application/octet-stream\"),\n      `the asset ${release.signature.name}`,\n    ).body;\n    // From here on a failure lies in the release itself, which stays as it\n    // is: the version is refused and not fetched again.\n    try {\n      if (!core.verifySignature(archive, signature, keys, crypto)) {\n        throw new Error(\n          `the signature of ${release.tag} does not verify; the package is not applied`,\n        );\n      }\n      const files = core.readTar(zlib.gunzipSync(archive));\n      const manifest = core.readManifest(files, {\n        unit: settings.unit,\n        version: release.version.text,\n      });\n      const flows = core.readFlows(files, manifest);\n      return { manifest, flows };\n    } catch (error) {\n      error.refuse = true;\n      throw error;\n    }\n  }\n\n  async function apply(state, release, delivered) {\n    const previous = expectOk(await admin(\"/flows\"), \"GET /flows\");\n    const previousFlows = JSON.parse(previous.body.toString(\"utf8\"));\n    if (!Array.isArray(previousFlows))\n      throw new Error(\"GET /flows did not return an array\");\n    writeAtomic(previousFile, `${JSON.stringify(previousFlows)}\\n`);\n\n    const requestedAt = settings.now();\n    const deadline = requestedAt + settings.confirmSeconds * 1000;\n    state.pending = {\n      version: release.version.text,\n      tag: release.tag,\n      commit: delivered.manifest.commit,\n      requestedAt,\n      deadline,\n    };\n    state.lastResult = {\n      result: \"applying\",\n      version: release.version.text,\n      at: new Date(requestedAt).toISOString(),\n    };\n    saveState(state);\n\n    writeAtomic(watchdogFile, watchdogSource);\n    const watchdog = childProcess.spawn(\n      settings.nodeBinary,\n      [\n        watchdogFile,\n        settings.stateDir,\n        release.version.text,\n        String(deadline),\n        settings.adminUrl,\n      ],\n      {\n        detached: true,\n        stdio: \"ignore\",\n        env: {\n          PATH: \"/usr/bin:/bin:/usr/sbin:/sbin\",\n          DELIVERY_ADMIN_TOKEN: settings.adminToken || \"\",\n          DELIVERY_ADMIN_INSECURE: settings.adminInsecure ? \"1\" : \"\",\n        },\n      },\n    );\n    await new Promise((resolve, reject) => {\n      watchdog.once(\"spawn\", resolve);\n      watchdog.once(\"error\", (error) =>\n        reject(new Error(`the watchdog did not start: ${error.message}`)),\n      );\n    });\n    watchdog.unref();\n\n    // From here on the running flows, this one among them, may be stopped at\n    // any moment. After a successful deploy this instance writes nothing more:\n    // the new flows confirm, or the watchdog returns to these.\n    const response = await admin(\"/flows\", {\n      method: \"POST\",\n      headers: {\n        \"Content-Type\": \"application/json\",\n        \"Node-RED-Deployment-Type\": \"full\",\n      },\n      body: JSON.stringify(delivered.flows),\n    });\n    if (response.status >= 200 && response.status <= 299) {\n      return {\n        result: \"applied\",\n        version: release.version.text,\n        message: \"waiting for the new flows to confirm\",\n      };\n    }\n    const fresh = loadState();\n    const reason = `Node-RED refused the flows with ${response.status}`;\n    fresh.refused = { ...fresh.refused, [release.version.text]: reason };\n    fresh.pending = null;\n    return finish(fresh, {\n      result: \"refused\",\n      version: release.version.text,\n      message: reason,\n    });\n  }\n\n  // One run: confirm a deploy that started this instance, then look for a\n  // newer release when the interval has passed or the run is forced.\n  async function check({ force = false, startedAt }) {\n    const state = loadState();\n    state.refused = state.refused || {};\n\n    if (state.pending && state.pending.requestedAt < startedAt) {\n      const confirmed = state.pending;\n      state.current = {\n        version: confirmed.version,\n        tag: confirmed.tag,\n        commit: confirmed.commit,\n        appliedAt: new Date(confirmed.requestedAt).toISOString(),\n      };\n      state.pending = null;\n      return finish(state, { result: \"confirmed\", version: confirmed.version });\n    }\n    if (state.pending) {\n      return {\n        result: \"waiting\",\n        version: state.pending.version,\n        message: \"a deploy is waiting for confirmation\",\n      };\n    }\n\n    const interval = settings.intervalMinutes * 60 * 1000;\n    if (\n      !force &&\n      state.lastCheck &&\n      settings.now() - state.lastCheck < interval\n    )\n      return null;\n    state.lastCheck = settings.now();\n\n    const current = state.current ? state.current.version : null;\n    let release;\n    try {\n      const listing = expectOk(\n        await github(\n          `${settings.apiUrl.replace(/\\/$/, \"\")}/repos/${settings.repository}/releases?per_page=100`,\n          \"application/vnd.github+json\",\n        ),\n        \"the list of releases\",\n      );\n      release = core.selectRelease(JSON.parse(listing.body.toString(\"utf8\")), {\n        unit: settings.unit,\n        channel: settings.channel,\n        current,\n        refused: state.refused,\n      });\n    } catch (error) {\n      return finish(state, {\n        result: \"error\",\n        version: current,\n        message: error.message,\n      });\n    }\n    if (!release)\n      return finish(state, { result: \"up-to-date\", version: current });\n\n    let delivered;\n    try {\n      delivered = await fetchPackage(release);\n      const nodes = expectOk(\n        await admin(\"/nodes\", { headers: { Accept: \"application/json\" } }),\n        \"GET /nodes\",\n      );\n      const modulesCheck = core.checkModules(\n        delivered.manifest.modules,\n        JSON.parse(nodes.body.toString(\"utf8\")),\n      );\n      if (modulesCheck.missing.length > 0) {\n        // Installing the modules lets the same release through, so the\n        // version is not refused.\n        return finish(state, {\n          result: \"blocked\",\n          version: release.version.text,\n          message: `modules missing on the device: ${modulesCheck.missing.join(\", \")}`,\n        });\n      }\n      delivered.differing = modulesCheck.differing;\n    } catch (error) {\n      if (!error.refuse) {\n        return finish(state, {\n          result: \"error\",\n          version: release.version.text,\n          message: error.message,\n        });\n      }\n      state.refused[release.version.text] = error.message;\n      return finish(state, {\n        result: \"refused\",\n        version: release.version.text,\n        message: error.message,\n      });\n    }\n\n    if (settings.mode !== \"apply\") {\n      return finish(state, {\n        result: \"available\",\n        version: release.version.text,\n        message: `verified, not applied (mode ${settings.mode})`,\n        differing: delivered.differing,\n      });\n    }\n    try {\n      return await apply(state, release, delivered);\n    } catch (error) {\n      const fresh = loadState();\n      fresh.pending = null;\n      return finish(fresh, {\n        result: \"error\",\n        version: release.version.text,\n        message: error.message,\n      });\n    }\n  }\n\n  return { check, request, loadState };\n}\n\n// The file on the device that holds what the device alone knows: the token it\n// fetches with and the public keys it verifies with. It is written once when\n// the device is enrolled and is never part of a package, so a deploy cannot\n// take it away, whatever the identifiers of the new flows.\nfunction readConfig(fs, path, stateDir) {\n  try {\n    const config = JSON.parse(\n      fs.readFileSync(path.join(stateDir, \"config.json\"), \"utf8\"),\n    );\n    return config && typeof config === \"object\" && !Array.isArray(config)\n      ? config\n      : {};\n  } catch (error) {\n    if (error.code === \"ENOENT\") return {};\n    throw new Error(\n      `config.json in ${stateDir} cannot be read: ${error.message}`,\n    );\n  }\n}\n\nconst CONFIG_KEYS = {\n  GITHUB_TOKEN: \"githubToken\",\n  PUBLIC_KEYS: \"publicKeys\",\n  ADMIN_TOKEN: \"adminToken\",\n};\n\n// The settings of the delivery flow from the properties of its subflow, with\n// their defaults. A property left empty is taken from the device's\n// config.json where that file has it.\nfunction readSettings(get, now, readConfigOf) {\n  const stateDir = get(\"STATE_DIR\") || \"/data/home/nodered/.node-red/delivery\";\n  const config = readConfigOf ? readConfigOf(String(stateDir)) : {};\n  const text = (name, fallback) => {\n    let value = get(name);\n    if (\n      (value === undefined || value === null || value === \"\") &&\n      CONFIG_KEYS[name]\n    ) {\n      value = config[CONFIG_KEYS[name]];\n      if (Array.isArray(value)) value = value.join(\",\");\n    }\n    return value === undefined || value === null || value === \"\"\n      ? fallback\n      : String(value);\n  };\n  const number = (name, fallback) => {\n    const value = Number(text(name, fallback));\n    if (!Number.isFinite(value) || value <= 0)\n      throw new Error(`${name} must be a positive number`);\n    return value;\n  };\n  const settings = {\n    repository: text(\"REPOSITORY\", \"\"),\n    unit: text(\"UNIT\", \"\"),\n    channel: text(\"CHANNEL\", \"stable\"),\n    mode: text(\"MODE\", \"check\"),\n    publicKeys: text(\"PUBLIC_KEYS\", \"\"),\n    token: text(\"GITHUB_TOKEN\", \"\"),\n    apiUrl: text(\"API_URL\", \"https://api.github.com\"),\n    adminUrl: text(\"ADMIN_URL\", \"https://localhost:1881\"),\n    adminToken: text(\"ADMIN_TOKEN\", \"\"),\n    adminInsecure: text(\"ADMIN_VERIFY_TLS\", \"false\") !== \"true\",\n    stateDir: String(stateDir),\n    nodeBinary: text(\"NODE_BINARY\", \"node\"),\n    intervalMinutes: number(\"INTERVAL_MINUTES\", \"60\"),\n    confirmSeconds: number(\"CONFIRM_SECONDS\", \"300\"),\n    now,\n  };\n  if (!/^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/.test(settings.repository)) {\n    throw new Error(\"REPOSITORY must be owner/name\");\n  }\n  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(settings.unit))\n    throw new Error(\"UNIT is not set\");\n  if (settings.mode !== \"apply\" && settings.mode !== \"check\") {\n    throw new Error('MODE must be \"apply\" or \"check\"');\n  }\n  if (settings.channel !== \"stable\" && settings.channel !== \"test\") {\n    throw new Error('CHANNEL must be \"stable\" or \"test\"');\n  }\n  if (!settings.publicKeys) throw new Error(\"no public key is set\");\n  return settings;\n}\n\nmodule.exports = { createDevice, readSettings, readConfig };\nreturn module.exports; })();\nconst WATCHDOG_SOURCE = \"// The watchdog of one deploy. The delivery flow starts it as a process of its\\n// own before it applies new flows, so that it outlives the flows it replaces.\\n// At the deadline it reads the state: when the new flows have confirmed the\\n// deploy, it ends; otherwise it refuses the version and puts back the flows\\n// that ran before.\\n//\\n// node watchdog.js <state dir> <version> <deadline in ms since 1970> <admin url>\\n\\n\\\"use strict\\\";\\n\\nconst fs = require(\\\"fs\\\");\\nconst path = require(\\\"path\\\");\\nconst http = require(\\\"http\\\");\\nconst https = require(\\\"https\\\");\\n\\nconst [stateDir, version, deadlineText, adminUrl] = process.argv.slice(2);\\nconst deadline = Number(deadlineText);\\nconst stateFile = path.join(stateDir, \\\"state.json\\\");\\nconst previousFile = path.join(stateDir, \\\"previous-flows.json\\\");\\n\\nfunction loadState() {\\n  return JSON.parse(fs.readFileSync(stateFile, \\\"utf8\\\"));\\n}\\n\\nfunction saveState(state) {\\n  const temporary = `${stateFile}.tmp`;\\n  fs.writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\\\\n`);\\n  fs.renameSync(temporary, stateFile);\\n}\\n\\nfunction deploy(body) {\\n  return new Promise((resolve, reject) => {\\n    const target = new URL(`${adminUrl.replace(/\\\\/$/, \\\"\\\")}/flows`);\\n    const client = target.protocol === \\\"http:\\\" ? http : https;\\n    const headers = {\\n      \\\"Content-Type\\\": \\\"application/json\\\",\\n      \\\"Content-Length\\\": Buffer.byteLength(body),\\n      \\\"Node-RED-API-Version\\\": \\\"v1\\\",\\n      \\\"Node-RED-Deployment-Type\\\": \\\"full\\\",\\n    };\\n    if (process.env.DELIVERY_ADMIN_TOKEN) {\\n      headers.Authorization = `Bearer ${process.env.DELIVERY_ADMIN_TOKEN}`;\\n    }\\n    const req = client.request(\\n      target,\\n      {\\n        method: \\\"POST\\\",\\n        headers,\\n        rejectUnauthorized: process.env.DELIVERY_ADMIN_INSECURE !== \\\"1\\\",\\n        timeout: 120000,\\n      },\\n      (res) => {\\n        res.resume();\\n        res.on(\\\"end\\\", () => resolve(res.statusCode));\\n      },\\n    );\\n    req.on(\\\"timeout\\\", () => req.destroy(new Error(\\\"timeout\\\")));\\n    req.on(\\\"error\\\", reject);\\n    req.end(body);\\n  });\\n}\\n\\nasync function main() {\\n  await new Promise((resolve) => {\\n    setTimeout(resolve, Math.max(0, deadline - Date.now()));\\n  });\\n  const state = loadState();\\n  if (!state.pending || state.pending.version !== version) return;\\n\\n  const reason = \\\"the new flows did not confirm in time\\\";\\n  state.refused = { ...(state.refused || {}), [version]: reason };\\n  state.pending = null;\\n  state.lastResult = {\\n    result: \\\"rolled-back\\\",\\n    version,\\n    message: `${reason}; returning to the flows before`,\\n    at: new Date().toISOString(),\\n  };\\n  saveState(state);\\n\\n  let outcome;\\n  try {\\n    const status = await deploy(fs.readFileSync(previousFile, \\\"utf8\\\"));\\n    outcome =\\n      status >= 200 && status <= 299 ? null : `Node-RED answered ${status}`;\\n  } catch (error) {\\n    outcome = error.message;\\n  }\\n  if (outcome) {\\n    const failed = loadState();\\n    failed.lastResult = {\\n      result: \\\"rollback-failed\\\",\\n      version,\\n      message: `the flows before could not be put back: ${outcome}`,\\n      at: new Date().toISOString(),\\n    };\\n    saveState(failed);\\n    process.exitCode = 1;\\n  }\\n}\\n\\nmain().catch((error) => {\\n  process.stderr.write(`${error.stack}\\\\n`);\\n  process.exitCode = 1;\\n});\\n\";\n// The body of the function node \"check and apply\". The build puts the modules\n// of this folder in front of it, so `device` and `WATCHDOG_SOURCE` are defined;\n// `modHttp` and the other `mod…` names are the node's modules.\n\nconst COLORS = {\n  confirmed: \"green\",\n  \"up-to-date\": \"green\",\n  available: \"blue\",\n  applied: \"blue\",\n  waiting: \"blue\",\n  blocked: \"yellow\",\n  refused: \"red\",\n  error: \"red\",\n};\n\nif (context.get(\"busy\")) return null;\ncontext.set(\"busy\", true);\ntry {\n  // Settings that do not read stop the run before anything else, a\n  // confirmation included: a deploy that left the device unable to fetch is\n  // not confirmed and is undone by the watchdog.\n  const settings = device.readSettings(\n    (name) => env.get(name),\n    () => Date.now(),\n    (stateDir) => device.readConfig(modFs, modPath, stateDir),\n  );\n  const run = device.createDevice(\n    {\n      http: modHttp,\n      https: modHttps,\n      fs: modFs,\n      path: modPath,\n      zlib: modZlib,\n      crypto: modCrypto,\n      child_process: modChildProcess,\n      url: modUrl,\n    },\n    settings,\n    { watchdogSource: WATCHDOG_SOURCE },\n  );\n  const outcome = await run.check({\n    force: msg.payload === \"check\",\n    startedAt: context.get(\"startedAt\"),\n  });\n  if (outcome) {\n    const version = outcome.version ? ` ${outcome.version}` : \"\";\n    node.status({\n      fill: COLORS[outcome.result] || \"grey\",\n      shape: \"dot\",\n      text: `${outcome.result}${version}`,\n    });\n    if (outcome.result === \"refused\" || outcome.result === \"error\")\n      node.warn(outcome.message);\n    node.send({ topic: \"delivery\", payload: outcome });\n  }\n} catch (error) {\n  node.status({ fill: \"red\", shape: \"ring\", text: error.message.slice(0, 60) });\n  node.error(error, msg);\n} finally {\n  context.set(\"busy\", false);\n}\nreturn null;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "context.set(\"startedAt\", Date.now());\ncontext.set(\"busy\", false);\n",
+    "finalize": "",
+    "libs": [
+      {
+        "var": "modHttp",
+        "module": "http"
+      },
+      {
+        "var": "modHttps",
+        "module": "https"
+      },
+      {
+        "var": "modFs",
+        "module": "fs"
+      },
+      {
+        "var": "modPath",
+        "module": "path"
+      },
+      {
+        "var": "modZlib",
+        "module": "zlib"
+      },
+      {
+        "var": "modCrypto",
+        "module": "crypto"
+      },
+      {
+        "var": "modChildProcess",
+        "module": "child_process"
+      },
+      {
+        "var": "modUrl",
+        "module": "url"
+      }
+    ],
+    "x": 260,
+    "y": 80,
+    "wires": [[]]
+  },
+  {
+    "id": "c3b0f10de11e0004",
+    "type": "status",
+    "z": "c3b0f10de11e0001",
+    "name": "status of the check",
+    "scope": ["c3b0f10de11e0003"],
+    "x": 260,
+    "y": 200,
+    "wires": [[]]
+  }
+]
