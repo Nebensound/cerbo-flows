@@ -209,6 +209,11 @@ async function fakeAdmin(initialFlows, modules = []) {
       }
       state.flows = body.flows;
       if (state.start) state.start(body.flows);
+      if (state.trickle) {
+        const drip = setInterval(() => res.write(" "), 50);
+        res.on("close", () => clearInterval(drip));
+        return;
+      }
       res.end(JSON.stringify({ rev: rev() }));
       return;
     }

@@ -372,12 +372,16 @@ test("node types the device lacks are named", () => {
     { types: ["debug"], enabled: true },
     { types: ["off"], enabled: false },
   ];
+  nodes.push({ enabled: true, types: ["broken"], err: "Error: failed" });
   assert.deepEqual(core.missingTypes(flows(), nodes), []);
   assert.deepEqual(
     core.missingTypes(
-      [...flows(), { type: "off" }, { type: "new" }, { type: "subflow:none" }],
+      [
+        ...flows(),
+        ...["off", "new", "broken", "subflow:none"].map((type) => ({ type })),
+      ],
       nodes,
     ),
-    ["new", "off", "subflow:none"],
+    ["broken", "new", "off", "subflow:none"],
   );
 });

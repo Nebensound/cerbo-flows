@@ -118,6 +118,7 @@ async function start(t) {
   let starts = 0;
   const log = [];
   const run = () => {
+    if (ended) return;
     starts += 1;
     child = childProcess.spawn(
       process.execPath,

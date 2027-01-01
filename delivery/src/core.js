@@ -495,7 +495,9 @@ const OWN_TYPES = new Set(["tab", "subflow", "group", "global-config"]);
 function missingTypes(flows, nodes) {
   const known = new Set();
   for (const set of Array.isArray(nodes) ? nodes : []) {
-    if (!set || set.enabled === false || !Array.isArray(set.types)) continue;
+    // A set that failed to load brings no types, although it is listed.
+    if (!set || set.enabled === false || set.err || !Array.isArray(set.types))
+      continue;
     for (const type of set.types) known.add(type);
   }
   const subflows = new Set(

@@ -62,6 +62,7 @@ async function rig(t, overrides = {}) {
     rollbackSeconds: 1,
     settleSeconds: 60,
     requestSeconds: 300,
+    adminRequestSeconds: 60,
     holdUrl: "",
     holdField: "running",
     values: {},
@@ -491,7 +492,7 @@ test("a deploy that arrived is confirmed although somebody changed it since", as
   const r = await rig(t, { settings: { confirmSeconds: 300 } });
   r.publish("1.0.0");
   await r.device.check({ startedAt: 0 });
-  const edited = h.flows();
+  const edited = nameDeploy(h.flows(), r.state().pending.id);
   // The one node the release changes: nothing of it stands as it was sent.
   edited[0].label = "renamed in the editor";
   r.admin.state.flows = edited;
@@ -535,6 +536,33 @@ test("the time a deploy took does not count as time the new flows ran", async (t
   r.tick(6 * 1000);
   assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
   r.tick(55 * 1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "confirmed");
+});
+
+test("flows put in the place of a deploy are not confirmed by its instance", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  r.tick(61 * 1000);
+  r.admin.state.beforeRead = () => {
+    r.admin.state.flows = r.before;
+  };
+  const after = await r.device.check({ startedAt: 0 });
+  assert.equal(after.result, "error");
+  assert.match(after.message, /not on the device/);
+  assert.equal(r.state().current ?? null, null);
+});
+
+test("an answer to the deploy that never ends leaves time to confirm", async (t) => {
+  const r = await rig(t, {
+    settings: { confirmSeconds: 300, adminRequestSeconds: 0.5 },
+  });
+  r.publish("1.0.0");
+  r.admin.state.trickle = true;
+  const outcome = await r.device.check({ startedAt: 0 });
+  assert.equal(outcome.result, "applied");
+  assert.match(outcome.message, /no answer/);
+  r.tick(61 * 1000);
   assert.equal((await r.device.check({ startedAt: 0 })).result, "confirmed");
 });
 

@@ -128,7 +128,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
       // node stops, and the run would hold the state folder on.
       const limit = modules.timers.setTimeout(
         () => req.destroy(new Error(`${target.origin} took too long`)),
-        settings.requestSeconds * 1000,
+        (options.limitSeconds || settings.requestSeconds) * 1000,
       );
       req.on("close", () => modules.timers.clearTimeout(limit));
       req.on("timeout", () =>
@@ -157,6 +157,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
       ...options,
       headers,
       insecure: settings.adminInsecure,
+      limitSeconds: settings.adminRequestSeconds,
     });
   }
 
@@ -517,15 +518,17 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
       still.rollbackUntil
     )
       return waiting;
+    // This holds for an instance of the deploy too: somebody may have put other
+    // flows in its place while it waited for the answer.
+    if (!core.holdsDeploy(running.flows, pending.id)) {
+      state.pending = null;
+      return finish(state, {
+        result: "error",
+        version: pending.version,
+        message: "the flows of the deploy are not on the device",
+      });
+    }
     if (deployId !== pending.id) {
-      if (!core.holdsDeploy(running.flows, pending.id)) {
-        state.pending = null;
-        return finish(state, {
-          result: "error",
-          version: pending.version,
-          message: "the flows of the deploy are not on the device",
-        });
-      }
       waiting.message = "the new flows are on the device and did not start";
       if (settings.now() < pending.deadline) return waiting;
       // The watchdog, which should have returned to the flows before, is gone.
@@ -817,6 +820,9 @@ function readSettings(get, now, readConfigOf) {
     rollbackSeconds: 600,
     settleSeconds: 60,
     requestSeconds: 300,
+    // A deploy holds the state folder until it is answered, and the instance
+    // that comes with it needs what is left of the confirmation time.
+    adminRequestSeconds: 60,
     holdUrl: text("HOLD_URL", ""),
     holdField: text("HOLD_FIELD", "running"),
     values: config.values || {},
