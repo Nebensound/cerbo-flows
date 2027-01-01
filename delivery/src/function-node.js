@@ -28,6 +28,7 @@ try {
     () => Date.now(),
     (stateDir) => device.readConfig(modFs, modPath, stateDir),
   );
+  settings.stateDir = device.realStateDir(modFs, settings.stateDir);
   release = device.claim(modHttp, settings.stateDir);
   if (!release) return null;
   const run = device.createDevice(

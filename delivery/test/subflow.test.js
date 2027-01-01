@@ -130,8 +130,10 @@ test("the function node checks and reports through Node-RED", async (t) => {
   assert.equal(node.events.sent.length, 2);
 
   // A run does nothing while another one holds the state folder, also one of
-  // another instance of the subflow.
-  const other = functionNode(properties);
+  // another instance of the subflow that spells the folder differently.
+  const link = path.join(h.tempDir(), "link");
+  fs.symlinkSync(stateDir, link);
+  const other = functionNode({ ...properties, STATE_DIR: `${link}/` });
   await Promise.all([
     node.run({ payload: "check" }),
     other.run({ payload: "check" }),

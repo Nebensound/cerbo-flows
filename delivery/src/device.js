@@ -37,6 +37,13 @@ function claim(http, stateDir) {
   return () => busy.delete(stateDir);
 }
 
+// The one path of the state folder, which is created when it is missing. Two
+// spellings of it, or a link to it, must not pass for two folders.
+function realStateDir(fs, stateDir) {
+  fs.mkdirSync(stateDir, { recursive: true });
+  return fs.realpathSync(stateDir);
+}
+
 function createDevice(modules, settings, { watchdogSource } = {}) {
   const { fs, path, zlib, crypto, child_process: childProcess } = modules;
   // A function node runs in a context of its own without the globals of
@@ -474,6 +481,9 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   // its changes, also when somebody changed the flows after it. One that did
   // not left nothing, whatever somebody changed since. Where this instance
   // lived to see Node-RED take the deploy, that counts before the comparison.
+  // A node that is gone proves nothing, as somebody may have deleted it: what
+  // counts is a node that runs as the release has it. A release that only
+  // deletes has none, so there all of it must run.
   function arrived(pending, running) {
     if (running.rev === pending.previousRev) return false;
     if (takenAt(pending)) return true;
@@ -482,7 +492,10 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     const next = readDelivered(`${deliveredFile}.pending`) || readDelivered();
     if (!before || !next) return false;
     const missing = new Set(core.differingNodes(running.flows, next));
-    return core.differingNodes(before, next).some((id) => !missing.has(id));
+    const held = new Set(next.map((node) => node.id));
+    const sent = core.differingNodes(before, next).filter((id) => held.has(id));
+    if (sent.length === 0) return missing.size === 0;
+    return sent.some((id) => !missing.has(id));
   }
 
   // What became of a deploy that waits. The new flows are confirmed once this
@@ -592,8 +605,10 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     ) {
       const result = { ...last };
       last.told = true;
-      // A check somebody asked for follows with the next minute.
+      // A check somebody asked for follows with the next minute, with the
+      // permission to replace that came with it.
       if (force || replace) again(state);
+      if (replace) state.replaceNext = true;
       saveState(state);
       return result;
     }
@@ -618,7 +633,9 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         current,
         refused: state.refused,
       });
-      if (replace && release) state.replace = release.version.text;
+      if ((replace || state.replaceNext) && release)
+        state.replace = release.version.text;
+      delete state.replaceNext;
       step = release
         ? await prepare(state, release)
         : { outcome: await compareWithDelivered(current) };
@@ -847,4 +864,10 @@ function readSettings(get, now, readConfigOf) {
   return settings;
 }
 
-module.exports = { claim, createDevice, readSettings, readConfig };
+module.exports = {
+  claim,
+  createDevice,
+  readConfig,
+  readSettings,
+  realStateDir,
+};

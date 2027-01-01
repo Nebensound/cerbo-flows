@@ -242,7 +242,7 @@ test("flows that do not confirm are replaced by the ones before", async (t) => {
   const r = await rig(t);
   r.publish("1.0.0");
   assert.equal((await r.device.check({ startedAt: 0 })).result, "applied");
-  await h.waitFor(() => r.admin.state.deploys.length === 2);
+  await h.waitFor(() => r.admin.state.deploys.length > 1);
   assert.deepEqual(r.admin.state.deploys[1].body.flows, r.before);
   assert.equal(
     r.admin.state.deploys[1].headers["node-red-deployment-type"],
@@ -404,11 +404,11 @@ test("the watchdog keeps trying while Node-RED does not answer", async (t) => {
   r.publish("1.0.0");
   assert.equal((await r.device.check({ startedAt: 0 })).result, "applied");
   r.admin.state.refuseWith = 503;
-  await h.waitFor(() => r.admin.state.deploys.length === 2);
+  await h.waitFor(() => r.admin.state.deploys.length > 1);
   r.admin.state.refuseWith = null;
-  await h.waitFor(() => r.admin.state.deploys.length === 3);
-  await h.waitFor(() => r.admin.state.flows[0].label === "Before");
-  assert.equal(r.state().lastResult.result, "rolled-back");
+  await h.waitFor(() => r.state().lastResult.result === "rolled-back");
+  assert.ok(r.admin.state.deploys.length > 2);
+  assert.equal(r.admin.state.flows[0].label, "Before");
 });
 
 test("a deploy without an answer is judged by what became of it", async (t) => {
@@ -452,6 +452,48 @@ test("a deploy that did not arrive is not confirmed when somebody else deploys",
   // What was delivered before stays what the device is held against.
   const file = path.join(r.stateDir, "delivered-flows.json");
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), r.before);
+});
+
+test("a deleted node does not prove that a deploy arrived", async (t) => {
+  const settings = { confirmSeconds: 300 };
+  const without = (nodes) => nodes.filter((node) => node.id !== "n1");
+  const lost = async (nodes, running) => {
+    const r = await rig(t, { settings });
+    r.publish("1.0.0", { pack: { nodes } });
+    r.admin.state.drop = true;
+    await r.device.check({ startedAt: 0 });
+    fs.rmSync(path.join(r.stateDir, "deploy-taken.json"), { force: true });
+    r.admin.state.flows = running(r.before);
+    r.tick(61 * 1000);
+    const { result } = await r.device.check({ startedAt: 0 });
+    if (result !== "waiting") return result;
+    r.tick(61 * 1000);
+    return (await r.device.check({ startedAt: 0 })).result;
+  };
+  // The release changes the tab and deletes a node, which somebody deletes too.
+  assert.equal(await lost(without(h.flows()), without), "error");
+  // A release that only deletes is there once all of it runs.
+  const onlyDeletes = without(h.flows("Before"));
+  assert.equal(await lost(onlyDeletes, without), "confirmed");
+  const more = (nodes) => [...without(nodes), { id: "late", type: "debug" }];
+  assert.equal(await lost(onlyDeletes, more), "error");
+});
+
+test("a replace that meets the report of a rollback still counts", async (t) => {
+  const r = await rig(t, {
+    enrolled: false,
+    settings: { confirmSeconds: 300 },
+  });
+  r.publish("1.0.0");
+  fs.writeFileSync(
+    path.join(r.stateDir, "state.json"),
+    JSON.stringify({ lastResult: { result: "rolled-back", version: "0.9.0" } }),
+  );
+  const told = await r.device.check({ replace: true, startedAt: 0 });
+  assert.equal(told.result, "rolled-back");
+  const next = await r.device.check({ startedAt: 0 });
+  assert.deepEqual([next.result, next.version], ["applied", "1.0.0"]);
+  assert.equal(r.state().replaceNext, undefined);
 });
 
 test("a deploy that arrived is confirmed although somebody changed it since", async (t) => {
@@ -588,7 +630,7 @@ test("no deploy starts while the watchdog puts the flows back", async (t) => {
   r.publish("1.0.0");
   await r.device.check({ startedAt: 0 });
   r.admin.state.refuseWith = 503;
-  await h.waitFor(() => r.admin.state.deploys.length === 2);
+  await h.waitFor(() => r.admin.state.deploys.length > 1);
   r.publish("1.0.1");
   const during = await r.device.check({ force: true, startedAt: 0 });
   assert.equal(during.result, "waiting");

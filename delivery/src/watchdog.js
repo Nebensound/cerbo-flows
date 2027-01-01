@@ -20,7 +20,10 @@ const deadline = Number(deadlineText);
 const stateFile = path.join(stateDir, "state.json");
 const previousFile = path.join(stateDir, "previous-flows.json");
 const replacedFile = path.join(stateDir, "replaced-flows.json");
-const RETRY_MS = 5000;
+
+// Flows that bring Node-RED down may leave its Admin API only a second between
+// two starts, so the pause between attempts is shorter than that.
+const RETRY_MS = 500;
 
 // How long one request may take in all. Two of them stay below the time the
 // delivery flow leaves a watchdog after its last attempt.
@@ -88,6 +91,9 @@ function flows(method, body) {
   });
 }
 
+// What was last written as the replaced flows.
+let kept = null;
+
 // One attempt to put the flows before back. Returns false when this deploy is
 // no longer the watchdog's. The revision makes Node-RED refuse the attempt when
 // somebody deployed since the flows were read, so that what they changed is
@@ -99,9 +105,12 @@ async function putBack() {
   // Already back: the answer to an attempt before got lost. What that one
   // replaced stays kept.
   if (JSON.stringify(running.flows) === JSON.stringify(previous)) return true;
-  fs.writeFileSync(replacedFile, `${JSON.stringify(running.flows)}\n`, {
-    mode: 0o600,
-  });
+  // Written once for the same flows: the storage of the device wears out.
+  const replaced = `${JSON.stringify(running.flows)}\n`;
+  if (replaced !== kept) {
+    fs.writeFileSync(replacedFile, replaced, { mode: 0o600 });
+    kept = replaced;
+  }
   await flows("POST", JSON.stringify({ flows: previous, rev: running.rev }));
   return true;
 }
