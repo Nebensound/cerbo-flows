@@ -28,6 +28,9 @@ const RELEASES_PER_PAGE = 100;
 const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
 const MAX_SIGNATURE_BYTES = 1024;
 
+// How much a package may hold once it is unpacked.
+const MAX_PACKAGE_BYTES = 32 * 1024 * 1024;
+
 // Takes the state folder for one run: two runs at once, also of two instances
 // of the subflow, would write over each other's state. Returns what gives it
 // back, or null while another run holds it. The mark sits on an object all
@@ -349,7 +352,9 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
           `the signature of ${release.tag} does not verify; the package is not applied`,
         );
       }
-      const files = core.readTar(zlib.gunzipSync(archive));
+      const files = core.readTar(
+        zlib.gunzipSync(archive, { maxOutputLength: MAX_PACKAGE_BYTES }),
+      );
       const manifest = core.readManifest(files, {
         unit: settings.unit,
         version: release.version.text,

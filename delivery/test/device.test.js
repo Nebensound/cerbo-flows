@@ -746,6 +746,15 @@ test("an answer that is too large is not kept", async (t) => {
   assert.match(outcome.message, /more than the 1024 bytes/);
 });
 
+test("a package that unpacks to too much is refused", async (t) => {
+  const r = await rig(t);
+  const filler = "x".repeat(33 * 1024 * 1024);
+  r.publish("1.0.0", { pack: { manifest: { filler } } });
+  const outcome = await r.device.check({ startedAt: 0 });
+  assert.equal(outcome.result, "refused");
+  assert.match(outcome.message, /larger than/);
+});
+
 test("redirects do not prolong the time limit of a request", async (t) => {
   const r = await rig(t);
   const hops = await h.listen((req, res) => {
