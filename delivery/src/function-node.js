@@ -11,10 +11,15 @@ const COLORS = {
   blocked: "yellow",
   refused: "red",
   error: "red",
+  "changed-on-device": "yellow",
 };
 
-if (context.get("busy")) return null;
-context.set("busy", true);
+// A run is over after ten minutes at the latest. The mark carries its time, so
+// that one left behind by a restart does not stop the flow for good where the
+// device keeps its context in files.
+const busySince = context.get("busySince");
+if (busySince && Date.now() - busySince < 10 * 60 * 1000) return null;
+context.set("busySince", Date.now());
 try {
   // Settings that do not read stop the run before anything else, a
   // confirmation included: a deploy that left the device unable to fetch is
@@ -40,6 +45,7 @@ try {
   );
   const outcome = await run.check({
     force: msg.payload === "check",
+    replace: msg.payload === "replace",
     startedAt: context.get("startedAt"),
   });
   if (outcome) {
@@ -49,7 +55,7 @@ try {
       shape: "dot",
       text: `${outcome.result}${version}`,
     });
-    if (outcome.result === "refused" || outcome.result === "error")
+    if (["refused", "error", "changed-on-device"].includes(outcome.result))
       node.warn(outcome.message);
     node.send({ topic: "delivery", payload: outcome });
   }
@@ -57,6 +63,6 @@ try {
   node.status({ fill: "red", shape: "ring", text: error.message.slice(0, 60) });
   node.error(error, msg);
 } finally {
-  context.set("busy", false);
+  context.set("busySince", 0);
 }
 return null;

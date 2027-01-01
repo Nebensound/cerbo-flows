@@ -54,13 +54,13 @@ test("a tag is a release of the unit only with the unit's prefix", () => {
   assert.equal(core.versionOfTag(undefined, "cerbo"), null);
 });
 
-const release = (tag, extra = {}) => ({
+const release = (tag, extra = {}, file = tag.replace("-v", "-")) => ({
   tag_name: tag,
   draft: false,
   prerelease: false,
   assets: [
-    { name: `${tag}.tar.gz`, url: `u/${tag}` },
-    { name: `${tag}.tar.gz.sig`, url: `s/${tag}` },
+    { name: `${file}.tar.gz`, url: `u/${tag}` },
+    { name: `${file}.tar.gz.sig`, url: `s/${tag}` },
   ],
   ...extra,
 });
@@ -78,7 +78,7 @@ test("the channel decides which releases count", () => {
     current: null,
   });
   assert.equal(stable.tag, "cerbo-v1.0.0");
-  assert.equal(stable.archive.name, "cerbo-v1.0.0.tar.gz");
+  assert.equal(stable.archive.name, "cerbo-1.0.0.tar.gz");
   const testing = core.selectRelease(releases, {
     unit: "cerbo",
     channel: "test",
@@ -190,10 +190,8 @@ test("a tar archive that escapes, repeats or ends early is refused", () => {
 const manifestOf = (body) =>
   new Map([["manifest.json", Buffer.from(JSON.stringify(body))]]);
 const good = {
-  schema: 1,
   unit: "cerbo",
   version: "1.0.0",
-  flows: ["flows.json"],
 };
 
 test("the manifest must match the release", () => {
@@ -214,10 +212,8 @@ test("the manifest must match the release", () => {
     [new Map(), /no manifest/],
     [new Map([["manifest.json", Buffer.from("{")]]), /not JSON/],
     [manifestOf([]), /not an object/],
-    [manifestOf({ ...good, schema: 2 }), /schema 2/],
     [manifestOf({ ...good, unit: "other" }), /unit "other"/],
     [manifestOf({ ...good, version: "1.0.1" }), /version 1.0.1/],
-    [manifestOf({ ...good, flows: [] }), /no flow file/],
     [manifestOf({ ...good, modules: [] }), /modules/],
   ];
   for (const [files, error] of cases) {
@@ -229,15 +225,15 @@ test("the manifest must match the release", () => {
 });
 
 test("the flows must be whole and keep the delivery subflow", () => {
-  const manifest = { flows: ["flows.json"] };
   const filesOf = (nodes) =>
     new Map([["flows.json", Buffer.from(JSON.stringify(nodes))]]);
-  assert.equal(core.readFlows(filesOf(flows()), manifest).length, 4);
+  assert.equal(core.readFlows(filesOf(flows())).length, 4);
   const disabled = flows().map((n) =>
     n.id === "inst1" ? { ...n, d: true } : n,
   );
   const cases = [
-    [new Map(), /not in the package/],
+    [new Map(), /no flow file/],
+    [new Map([["flows_cred.json", Buffer.from("{}")]]), /credentials file/],
     [new Map([["flows.json", Buffer.from("[")]]), /not JSON/],
     [filesOf({}), /not an array/],
     [filesOf([{ id: "x" }]), /without id or type/],
@@ -253,7 +249,7 @@ test("the flows must be whole and keep the delivery subflow", () => {
     [filesOf(disabled), /delivery subflow/],
   ];
   for (const [files, error] of cases) {
-    assert.throws(() => core.readFlows(files, manifest), error);
+    assert.throws(() => core.readFlows(files), error);
   }
 });
 
@@ -271,4 +267,103 @@ test("modules are held against what the device has installed", () => {
   assert.deepEqual(result.missing, ["d"]);
   assert.deepEqual(result.differing, ["b 1.9.0 (package built with 2.0.0)"]);
   assert.deepEqual(core.checkModules({ a: "1" }, null).missing, ["a"]);
+});
+
+test("a module a function node imports is looked up where it lies", () => {
+  const versionOf = (name) => (name === "moment" ? "2.30.1" : null);
+  const result = core.checkModules(
+    { moment: "2.30.1", dayjs: null },
+    [],
+    versionOf,
+  );
+  assert.deepEqual(result, { missing: ["dayjs"], differing: [] });
+});
+
+test("the flow files are found by the names the pipeline packs", () => {
+  const node = (id) => Buffer.from(JSON.stringify([{ id, type: "debug" }]));
+  const files = new Map([
+    ["manifest.json", Buffer.from("{}")],
+    ["flows.json", Buffer.from(JSON.stringify(flows()))],
+    ["more/flows_gx.json", node("x1")],
+    ["other.json", node("x2")],
+  ]);
+  const ids = core.readFlows(files).map((n) => n.id);
+  assert.ok(ids.includes("x1"));
+  assert.ok(!ids.includes("x2"));
+});
+
+test("values of the device stand in the flows by name", () => {
+  const nodes = [
+    { id: "a", type: "tab", env: [{ name: "V", value: "@device:CAR_ID@" }] },
+    { id: "b", type: "function", func: 'const v = "@device:CAR_ID@";' },
+  ];
+  const filled = core.fillDeviceValues(nodes, { CAR_ID: "X1" });
+  assert.deepEqual(filled.missing, []);
+  assert.equal(filled.flows[0].env[0].value, "X1");
+  assert.equal(filled.flows[1].func, 'const v = "X1";');
+  assert.deepEqual(core.fillDeviceValues(nodes, {}).missing, ["CAR_ID"]);
+  for (const bad of ['a"b', "a\\b", "a\nb", "${x}", 5]) {
+    assert.throws(
+      () => core.fillDeviceValues(nodes, { CAR_ID: bad }),
+      (error) =>
+        /CAR_ID/.test(error.message) && !error.message.includes(String(bad)),
+    );
+  }
+});
+
+test("a value that was taken out by hand is refused", () => {
+  assert.throws(
+    () => core.refuseRedacted([{ id: "a", func: 'x = "VIN-REDACTED"' }]),
+    /node a holds "VIN-REDACTED"/,
+  );
+  core.refuseRedacted([{ id: "a", name: "nothing redacted" }]);
+});
+
+test("only changes the new flows would undo are in the way", () => {
+  const base = [
+    { id: "a", type: "debug", name: "1" },
+    { id: "b", type: "debug", name: "1" },
+  ];
+  const edited = [{ id: "a", name: "2", type: "debug" }, base[1]];
+  const next = [edited[0], { id: "b", type: "debug", name: "3" }];
+  assert.deepEqual(core.undoneChanges(base, base, next), []);
+  assert.deepEqual(core.undoneChanges(edited, base, next), []);
+  assert.deepEqual(core.undoneChanges(edited, base, base), ["a"]);
+  // A node added on the device, and one removed there.
+  const added = [...base, { id: "c", type: "debug" }];
+  assert.deepEqual(core.undoneChanges(added, base, next), ["c"]);
+  assert.deepEqual(core.undoneChanges([base[0]], base, next), ["b"]);
+  // Nothing delivered yet: every difference counts.
+  assert.deepEqual(core.undoneChanges(base, null, next), ["a", "b"]);
+  assert.match(
+    core.describeNodes(["a", "z", "1", "2", "3", "4"], base),
+    /^1 \(a\), z, .* and 1 more$/,
+  );
+});
+
+test("the module list of the editor is neither a change nor a restart", () => {
+  const running = [
+    { id: "g", type: "global-config", env: [], modules: { a: "1" } },
+  ];
+  const next = [
+    { id: "g", type: "global-config", env: [], modules: { a: "2" } },
+  ];
+  assert.deepEqual(core.differingNodes(running, next), []);
+  assert.deepEqual(core.keepModuleList(next, running), running);
+  assert.deepEqual(core.keepModuleList(next, []), next);
+});
+
+test("node types the device lacks are named", () => {
+  const nodes = [
+    { types: ["debug"], enabled: true },
+    { types: ["off"], enabled: false },
+  ];
+  assert.deepEqual(core.missingTypes(flows(), nodes), []);
+  assert.deepEqual(
+    core.missingTypes(
+      [...flows(), { type: "off" }, { type: "new" }, { type: "subflow:none" }],
+      nodes,
+    ),
+    ["new", "off", "subflow:none"],
+  );
 });

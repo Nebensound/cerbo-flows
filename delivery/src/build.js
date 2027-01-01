@@ -60,7 +60,9 @@ function subflow() {
         "At the interval it looks for a newer release in the repository, fetches",
         "the package, verifies its Ed25519 signature and, in mode `apply`,",
         "deploys its flows. A watchdog returns to the flows before when the new",
-        "ones do not confirm. Send `check` to look at once.",
+        "ones do not confirm. Only changed nodes restart. Send `check` to look",
+        "at once, or `replace` to let the next release undo changes made on the",
+        "device.",
         "",
         "Documented in `delivery/README.md` of Nebensound/cerbo-flows.",
       ].join("\n"),
@@ -85,6 +87,8 @@ function subflow() {
           "num",
           "300",
         ),
+        property("HOLD_URL", "Wait while busy: address", "str", ""),
+        property("HOLD_FIELD", "Wait while busy: field", "str", "running"),
         property("PUBLIC_KEYS", "Public keys (else config.json)", "str", ""),
         property("GITHUB_TOKEN", "GitHub token (else config.json)", "cred", ""),
         property("ADMIN_URL", "Admin API", "str", "https://localhost:1881"),
@@ -140,7 +144,7 @@ function subflow() {
       timeout: 0,
       noerr: 0,
       initialize:
-        'context.set("startedAt", Date.now());\ncontext.set("busy", false);\n',
+        'context.set("startedAt", Date.now());\ncontext.set("busySince", 0);\n',
       finalize: "",
       libs: [
         { var: "modHttp", module: "http" },

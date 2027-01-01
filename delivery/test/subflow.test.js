@@ -100,8 +100,8 @@ test("the function node checks and reports through Node-RED", async (t) => {
   github.state.releases.push({
     tag: "cerbo-v2.0.0",
     assets: {
-      "cerbo-v2.0.0.tar.gz": archive,
-      "cerbo-v2.0.0.tar.gz.sig": h.sign(archive, key.privateKey),
+      "cerbo-2.0.0.tar.gz": archive,
+      "cerbo-2.0.0.tar.gz.sig": h.sign(archive, key.privateKey),
     },
   });
   const stateDir = h.tempDir();
@@ -121,7 +121,7 @@ test("the function node checks and reports through Node-RED", async (t) => {
   assert.equal(node.events.sent[0].payload.result, "available");
   assert.equal(node.events.sent[0].payload.version, "2.0.0");
   assert.equal(node.events.status[0].fill, "blue");
-  assert.equal(node.context.get("busy"), false);
+  assert.equal(node.context.get("busySince"), 0);
 
   // Within the interval only a forced check runs.
   await node.run({ payload: "tick" });
@@ -130,9 +130,14 @@ test("the function node checks and reports through Node-RED", async (t) => {
   assert.equal(node.events.sent.length, 2);
 
   // A run while another one is busy does nothing.
-  node.context.set("busy", true);
+  node.context.set("busySince", Date.now());
   await node.run({ payload: "check" });
   assert.equal(node.events.sent.length, 2);
+
+  // A mark a restart left behind does not stop it for good.
+  node.context.set("busySince", Date.now() - 11 * 60 * 1000);
+  await node.run({ payload: "check" });
+  assert.equal(node.events.sent.length, 3);
 });
 
 test("the function node reports refusals and settings it cannot read", async () => {

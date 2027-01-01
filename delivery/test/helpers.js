@@ -77,11 +77,9 @@ function pack({
   manifest = {},
 }) {
   const body = {
-    schema: 1,
     unit,
     version,
     commit: "0123456789abcdef0123456789abcdef01234567",
-    flows: ["flows.json"],
     modules,
     ...manifest,
   };
@@ -122,6 +120,11 @@ async function fakeGithub(repository) {
   const state = { releases: [], failAssets: false };
   const server = await listen(async (req, res) => {
     seen.push({ url: req.url, headers: req.headers });
+    if (state.answer) {
+      res.writeHead(state.answer.status, state.answer.headers || {});
+      res.end("{}");
+      return;
+    }
     if (req.url.startsWith(`/repos/${repository}/releases`)) {
       const listing = state.releases.map((release) => ({
         tag_name: release.tag,
@@ -159,31 +162,57 @@ async function fakeGithub(repository) {
   return { server, seen, state };
 }
 
-// The Admin API of Node-RED: GET and POST /flows, GET /nodes.
+// The Admin API of Node-RED, version 2: GET and POST /flows with the revision,
+// which is the hash of the flows, and GET /nodes.
 async function fakeAdmin(initialFlows, modules = []) {
-  const state = { flows: initialFlows, deploys: [], refuseWith: null, modules };
+  const state = {
+    flows: initialFlows,
+    deploys: [],
+    refuseWith: null,
+    drop: false,
+    modules,
+    types: ["debug", "inject", "function"],
+  };
+  const rev = () =>
+    crypto
+      .createHash("sha256")
+      .update(JSON.stringify(state.flows))
+      .digest("hex");
   const server = await listen(async (req, res) => {
     if (req.url === "/flows" && req.method === "GET") {
-      res.end(JSON.stringify(state.flows));
+      res.end(JSON.stringify({ flows: state.flows, rev: rev() }));
+      if (state.afterRead) state.afterRead();
       return;
     }
     if (req.url === "/flows" && req.method === "POST") {
       const body = JSON.parse((await readBody(req)).toString("utf8"));
       state.deploys.push({ body, headers: req.headers });
+      if (state.drop) {
+        req.socket.destroy();
+        return;
+      }
+      if (body.rev !== undefined && body.rev !== rev()) {
+        res.statusCode = 409;
+        res.end('{"code":"version_mismatch"}');
+        return;
+      }
       if (state.refuseWith) {
         res.statusCode = state.refuseWith;
         res.end('{"error":"invalid"}');
         return;
       }
-      state.flows = body;
-      res.statusCode = 204;
-      res.end();
+      state.flows = body.flows;
+      res.end(JSON.stringify({ rev: rev() }));
       return;
     }
     if (req.url === "/nodes" && req.method === "GET") {
       res.end(
         JSON.stringify(
-          state.modules.map(([module, version]) => ({ module, version })),
+          [
+            { module: "node-red", version: "4.1.18", types: state.types },
+          ].concat(
+            state.modules.map(([module, version]) => ({ module, version })),
+          ),
         ),
       );
       return;

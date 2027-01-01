@@ -20,36 +20,35 @@ This implements [#10](https://github.com/Nebensound/cerbo-flows/issues/10).
 
 ## The package
 
-A release of a unit is what the build `node-red` of the pipeline
-([Nebensound/pipeline#354](https://github.com/Nebensound/pipeline/issues/354))
-and its signature
-([Nebensound/pipeline#355](https://github.com/Nebensound/pipeline/issues/355))
-are to produce. Until they exist, this is the form the subflow reads, and the
-form those issues are to write:
+A release of a unit is what the build `node-red` of the pipeline writes
+([Nebensound/pipeline#354](https://github.com/Nebensound/pipeline/issues/354),
+from v0.6.0). The signature beside it is still to come
+([Nebensound/pipeline#355](https://github.com/Nebensound/pipeline/issues/355));
+until then no release can be applied.
 
-- **Tag**: the unit's release, `<unit>-vX.Y.Z` (or `<unit>-vX.Y.Z-pre.N`), as
-  the pipeline names a component's records.
+- **Tag**: the unit's release, `<unit>-vX.Y.Z` (or `<unit>-vX.Y.Z-pre.N`).
 - **Assets** of the GitHub release of that tag:
-  - `<tag>.tar.gz`: the package, a gzip-compressed tar archive;
-  - `<tag>.tar.gz.sig`: the Ed25519 signature over the exact bytes of
-    `<tag>.tar.gz`, 64 bytes, as base64 text or raw.
+  - `<unit>-X.Y.Z.tar.gz`: the package, a gzip-compressed tar archive;
+  - `<unit>-X.Y.Z.tar.gz.sig`: the Ed25519 signature over the exact bytes of
+    the package, 64 bytes, as base64 text or raw.
 - **Content** of the archive:
   - `manifest.json`, with the keys below;
-  - the flow files the manifest names.
+  - the flow files: every `flows.json` and `flows_<hostname>.json`. Together
+    they are every flow the device runs.
 
-| Key       | Meaning                                                                                                                        |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `schema`  | `1`, the version of this form.                                                                                                 |
-| `unit`    | The unit the package belongs to. It must be the unit the device follows.                                                       |
-| `version` | The version, `X.Y.Z` or `X.Y.Z-pre.N`. It must be the version of the tag.                                                      |
-| `commit`  | The commit the package was built from.                                                                                         |
-| `flows`   | The paths of the flow files in the archive. Together they are every flow the device runs.                                      |
-| `modules` | The Node-RED modules the flows use, as an object of module name and version. A module the device lacks holds the release back. |
+| Key       | Meaning                                                                                                                                         |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unit`    | The unit the package belongs to. It must be the unit the device follows.                                                                        |
+| `version` | The version, `X.Y.Z` or `X.Y.Z-pre.N`. It must be the version of the tag.                                                                       |
+| `commit`  | The commit the package was built from.                                                                                                          |
+| `modules` | The modules the flows use, as an object of module name and version, or `null` for no version. A module the device lacks holds the release back. |
 
-The flows of a package must be whole: unique identifiers, no credentials, and
-an instance of this subflow that is not disabled, so that the device can still
-fetch the release after it. A package that breaks one of these rules is
-refused before anything is applied.
+The flows of a package must be whole: unique identifiers, no credentials, no
+value that was taken out by hand (see
+[Values the device holds](#values-the-device-holds)), and an instance of this
+subflow that is not disabled, so that the device can still fetch the release
+after it. A package that breaks one of these rules is refused before anything
+is applied.
 
 ## Channels
 
@@ -57,55 +56,111 @@ A device follows one channel. `stable` takes full releases; `test` takes
 pre-releases as well. A release marked as a pre-release on GitHub is on `test`
 only, and taking the mark away puts it on `stable`. Drafts are never taken.
 
+The pipeline publishes every release as a full one today, so both channels take
+the same releases until it can mark one as a pre-release.
+
 ## What a run does
 
 Every minute the subflow wakes; it checks when the interval has passed, or at
-once when it receives a message whose payload is `check`.
+once when it receives a message whose payload is `check` or `replace`.
 
-1. When a deploy is waiting and this instance started after it, the deploy is
-   confirmed: its version becomes the one that runs.
+1. When a deploy is waiting, it only looks what became of it (see
+   [Confirmation and return](#confirmation-and-return)).
 2. It lists the releases of the repository and takes the newest release of the
    unit on its channel that is newer than what runs and was not refused.
-3. It fetches the package and its signature and verifies the signature against
+   Without one, it compares the running flows with the delivered ones.
+3. In mode `apply` it waits while the installation is busy.
+4. It fetches the package and its signature and verifies the signature against
    the public keys on the device. Then it reads the manifest and the flows.
-4. It compares the modules of the manifest with `GET /nodes` of the Admin API.
-5. In mode `check` it stops here and reports the release as available.
-6. In mode `apply` it saves the running flows (`GET /flows`), starts the
-   watchdog and deploys the new flows (`POST /flows`, deployment type `full`).
+5. It makes sure that the device has every module and node type the flows use,
+   and puts the values of the device into the flows.
+6. It compares the flows with the running ones. The same flows need no deploy.
+   Flows that would undo a change made on the device are held back.
+7. In mode `check` it stops here and reports the release as available.
+8. In mode `apply` it saves the running flows, starts the watchdog and deploys
+   the new flows.
 
 A release that does not verify, or whose content breaks the rules above, is
-refused and not fetched again; a newer release is still taken. A failed
-download, a release without its assets yet, or a missing module is tried again
-at the next interval.
+refused and not fetched again; a newer release is still taken. Everything else
+is tried again: at the next interval, or with the next minute while the
+installation is busy.
 
-Every run sends a message with the outcome in `msg.payload`: `result`
-(`up-to-date`, `available`, `applied`, `waiting`, `confirmed`, `blocked`,
-`refused` or `error`), `version`, `message` and `at`. The status of the
-subflow shows the same.
+Every run sends a message with the outcome in `msg.payload`: `result`,
+`version`, `message` and `at`. The status of the subflow shows the same.
+
+| `result`            | Meaning                                                                |
+| ------------------- | ---------------------------------------------------------------------- |
+| `up-to-date`        | Nothing newer, and the device runs what was delivered.                 |
+| `available`         | A release is verified and could be applied; the mode is `check`.       |
+| `applied`           | The release is deployed and waits for its confirmation.                |
+| `waiting`           | A deploy waits for its confirmation, or the installation is busy.      |
+| `confirmed`         | The release is the version that runs.                                  |
+| `changed-on-device` | Somebody changed the flows on the device; nothing was overwritten.     |
+| `blocked`           | The device lacks a module, a node type or a value.                     |
+| `refused`           | The release is not applied, now or later.                              |
+| `error`             | The run failed, for instance because GitHub does not accept the token. |
+
+### Only changed nodes restart
+
+Flows are deployed with the deployment type `nodes`: Node-RED restarts the
+nodes that differ and leaves the others running, also when the watchdog returns
+to the flows before. Two things still restart more:
+
+- A change of the node `global-config` restarts every flow, whatever the
+  deployment type. The list of modules the editor writes into it is therefore
+  left as the device has it; only a change of its environment variables counts.
+- A change of a subflow restarts every instance of it.
+
+### While the installation is busy
+
+`HOLD_URL` names an address on the device that answers JSON, and `HOLD_FIELD`
+the field of it that is `true` while nothing may be deployed, for instance
+while a planner computes. Without a clear `false`, an address that gives no
+answer included, the deploy waits and the result is `waiting`.
+
+### Changes made on the device
+
+Flows changed in the editor are reported as `changed-on-device`, with the names
+of the nodes, and never undone without being asked:
+
+- A release that holds the same change is applied as usual. So a change tried on
+  the device and then brought into the repository needs nothing else.
+- A release that would undo the change is held back. The payload `replace` lets
+  this one release through.
+- The first release on a device has nothing to compare with. When it is not
+  what the device runs, it waits for `replace` as well.
+
+When somebody deploys in the editor between the comparison and the deploy,
+Node-RED refuses the deploy, and the subflow looks again. What somebody has
+changed in an open editor and not deployed yet cannot be seen from outside;
+the editor itself tells them that the flows on the device have changed.
 
 ## Confirmation and return
 
-A deploy replaces the flows that ran, this subflow among them. Whether the new
-flows start is therefore decided outside them: before it deploys, the subflow
-starts a watchdog as a process of its own, which outlives the deploy.
+Whether the new flows start is decided outside them: before it deploys, the
+subflow starts a watchdog as a process of its own, which outlives the deploy.
 
-- The new flows confirm the deploy as soon as their instance of this subflow
-  runs and its settings read.
+- A run of this subflow confirms the deploy once it has run among the new flows
+  for a minute, counted anew after a restart of Node-RED. Flows that bring
+  Node-RED down again and again therefore never confirm.
 - If no confirmation comes within the confirmation time, the watchdog refuses
-  the version and deploys the saved flows again. The device then runs the
-  flows before and passes the refused version over.
+  the version and deploys the saved flows again. It keeps trying for ten
+  minutes, since a Node-RED that keeps falling answers only for moments.
 - If Node-RED refuses the new flows, nothing changed, and the version is
   refused at once.
 
 The state lives in the state folder, `/data/home/nodered/.node-red/delivery`
-by default, which an update of the firmware leaves alone:
+by default, which an update of the firmware leaves alone. The flows in it hold
+the values of the device, so only the user of Node-RED can read them.
 
-| File                  | Content                                                                         |
-| --------------------- | ------------------------------------------------------------------------------- |
-| `state.json`          | The version that runs, a waiting deploy, the refused versions, the last result. |
-| `previous-flows.json` | The flows that ran before the last deploy.                                      |
-| `watchdog.js`         | The watchdog, written before every deploy.                                      |
-| `config.json`         | What the device alone holds; written when the device is enrolled.               |
+| File                   | Content                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------- |
+| `state.json`           | The version that runs, a waiting deploy, the refused versions, the last result. |
+| `delivered-flows.json` | The flows of the version that runs, to see changes made on the device.          |
+| `previous-flows.json`  | The flows that ran before the last deploy.                                      |
+| `replaced-flows.json`  | The flows the watchdog replaced when it last returned.                          |
+| `watchdog.js`          | The watchdog, written before every deploy.                                      |
+| `config.json`          | What the device alone holds; written when the device is enrolled.               |
 
 ## Properties
 
@@ -116,7 +171,9 @@ by default, which an update of the firmware leaves alone:
 | `CHANNEL`          | `stable`                                | `stable` or `test`.                                                                    |
 | `MODE`             | `check`                                 | `check` verifies and reports only; `apply` deploys.                                    |
 | `INTERVAL_MINUTES` | `60`                                    | How often it looks for a release.                                                      |
-| `CONFIRM_SECONDS`  | `300`                                   | How long new flows have to confirm before the watchdog returns.                        |
+| `CONFIRM_SECONDS`  | `300`                                   | How long new flows have to confirm before the watchdog returns; 180 or more.           |
+| `HOLD_URL`         | none                                    | An address that says whether the installation is busy.                                 |
+| `HOLD_FIELD`       | `running`                               | The field of its answer that is `true` while nothing may be deployed.                  |
 | `PUBLIC_KEYS`      | from `config.json`                      | The trusted Ed25519 keys, base64 of the 32 raw bytes, separated by commas.             |
 | `GITHUB_TOKEN`     | from `config.json`                      | The token that reads the repository.                                                   |
 | `ADMIN_URL`        | `https://localhost:1881`                | The Admin API of Node-RED on the device.                                               |
@@ -139,31 +196,53 @@ property that is set wins over the file.
 ```json
 {
   "githubToken": "<token that reads the repository of the installation>",
-  "publicKeys": ["<base64 of the 32 raw bytes of the release key>"]
+  "publicKeys": ["<base64 of the 32 raw bytes of the release key>"],
+  "values": { "VEHICLE_ID": "<a value only the device holds>" }
 }
 ```
+
+Only the user of Node-RED should be able to read the file (`chmod 600`).
+
+### Values the device holds
+
+A value that must not enter a repository, and that no credential of a node can
+hold, stands in the released flows by name as `@device:VEHICLE_ID@`. The device
+puts in the value of that name from `values` in `config.json`, in the
+properties of nodes and in the code of function nodes alike. A value is a text
+without quotes, backslashes and line breaks. A name the device holds no value
+for holds the release back.
+
+A package that still holds a value somebody took out by hand, such as
+`VIN-REDACTED`, is refused: deployed, it would overwrite the real value.
 
 ## Access to the repository
 
 A release asset is not a Git object, so a deploy key, which works for Git over
 SSH only, cannot fetch it. The subflow reads releases through the GitHub API
-with a token instead: a fine-grained token limited to the one repository of
-the installation, with read access to its contents, gives a device nothing but
-its own releases. Whether that is the way, or the package reaches the device
-over Git with a deploy key, is decided in
-[#9](https://github.com/Nebensound/cerbo-flows/issues/9).
+with a fine-grained token instead: limited to the one repository of the
+installation, with read access to its contents, it gives a device nothing but
+its own releases.
+
+The token is made without an expiry date, which the organization's policy for
+tokens has to allow. It then stays valid until somebody revokes it, so the
+token of a device that is lost or taken out of service is revoked at once. When
+GitHub does not accept a token, the result is `error` and the message says so;
+the flows keep running.
 
 ## Limits
 
 - A deploy replaces every flow of the device. A package holds all of them, the
   flows an installation writes itself included.
+- A firmware update or a loss of power while a deploy waits ends the watchdog.
+  The new flows then confirm themselves when they run; when they do not, a
+  person has to put `previous-flows.json` back.
 - Node-RED keeps the credentials of a node under its identifier. A node that
   keeps its identifier from one release to the next keeps its credentials; a
   node a release removes loses them, also when the watchdog later puts it
   back. The generator ([#8](https://github.com/Nebensound/cerbo-flows/issues/8))
   must therefore give nodes fixed identifiers.
-- The confirmation shows that this subflow runs in the new flows, not that
-  every other flow works.
+- The confirmation shows that Node-RED stays up and runs this subflow among the
+  new flows, not that every other flow works.
 - Reporting the state to a place outside the device is
   [#11](https://github.com/Nebensound/cerbo-flows/issues/11); enrolling a
   device is [#12](https://github.com/Nebensound/cerbo-flows/issues/12).
@@ -178,6 +257,9 @@ node delivery/src/build.js
 npx prettier --write delivery/delivery.json
 node --test delivery/test/*.test.js
 ```
+
+The tests in `node-red.test.js` run the subflow in a real Node-RED and are
+skipped unless `NODE_RED` names one; the file says how.
 
 A test fails when `delivery.json` is not what the build writes. The pipeline
 has no check for JavaScript yet, so `src/` and `test/` are excluded in

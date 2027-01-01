@@ -37,7 +37,8 @@ async function rig(t, overrides = {}) {
   const github = await h.fakeGithub(REPOSITORY);
   const before = h.flows("Before");
   const admin = await h.fakeAdmin(before, overrides.modules || []);
-  const stateDir = h.tempDir();
+  const stateDir = path.join(h.tempDir(), "delivery");
+  fs.mkdirSync(stateDir);
   let clock = Date.now();
   const settings = {
     repository: REPOSITORY,
@@ -54,6 +55,11 @@ async function rig(t, overrides = {}) {
     nodeBinary: process.execPath,
     intervalMinutes: 60,
     confirmSeconds: 0.5,
+    rollbackSeconds: 1,
+    settleSeconds: 60,
+    holdUrl: "",
+    holdField: "running",
+    values: {},
     now: () => clock,
     ...overrides.settings,
   };
@@ -62,6 +68,13 @@ async function rig(t, overrides = {}) {
     github.server.close();
     admin.server.close();
   });
+  // The flows the device runs are the ones it was delivered last.
+  const enrol = (nodes = before) =>
+    fs.writeFileSync(
+      path.join(stateDir, "delivered-flows.json"),
+      JSON.stringify(nodes),
+    );
+  if (overrides.enrolled !== false) enrol();
   const publish = (version, options = {}) => {
     const tag = `cerbo-v${version}`;
     const archive = h.pack({ version, ...options.pack });
@@ -70,7 +83,10 @@ async function rig(t, overrides = {}) {
     github.state.releases.push({
       tag,
       prerelease: options.prerelease,
-      assets: { [`${tag}.tar.gz`]: archive, [`${tag}.tar.gz.sig`]: signature },
+      assets: {
+        [`cerbo-${version}.tar.gz`]: archive,
+        [`cerbo-${version}.tar.gz.sig`]: signature,
+      },
     });
   };
   const state = () =>
@@ -163,24 +179,32 @@ test("missing modules block a release without refusing it", async (t) => {
 
 test("a deploy the new flows confirm becomes the running version", async (t) => {
   const r = await rig(t, { settings: { confirmSeconds: 2 } });
+  const real = Date.now();
   r.publish("1.0.0", { pack: { modules: { "node-red": "4.1.18" } } });
   const outcome = await r.device.check({ startedAt: 0 });
   assert.equal(outcome.result, "applied");
   const deploy = r.admin.state.deploys[0];
-  assert.equal(deploy.headers["node-red-deployment-type"], "full");
-  assert.deepEqual(deploy.body, h.flows());
-  assert.equal(r.state().pending.version, "1.0.0");
-  const saved = JSON.parse(
-    fs.readFileSync(path.join(r.stateDir, "previous-flows.json"), "utf8"),
-  );
-  assert.deepEqual(saved, r.before);
+  assert.equal(deploy.headers["node-red-deployment-type"], "nodes");
+  assert.deepEqual(deploy.body.flows, h.flows());
+  const { pending } = r.state();
+  assert.equal(pending.version, "1.0.0");
+  const file = path.join(r.stateDir, "previous-flows.json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), r.before);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 
-  // The instance that applied does not confirm; a later one does.
+  // It confirms only after it has run for a while, with the watchdog's
+  // deadline moved out of the way.
+  const state = r.state();
+  state.pending.deadline = real + 10 * 60 * 1000;
+  fs.writeFileSync(path.join(r.stateDir, "state.json"), JSON.stringify(state));
   assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
-  r.tick(1000);
-  const confirmed = await r.device.check({
-    startedAt: r.state().pending.requestedAt + 500,
-  });
+  r.tick(61 * 1000);
+  // An instance that came up a moment ago, after a restart, waits as well.
+  assert.equal(
+    (await r.device.check({ startedAt: real + 30 * 1000 })).result,
+    "waiting",
+  );
+  const confirmed = await r.device.check({ startedAt: 0 });
   assert.equal(confirmed.result, "confirmed");
   assert.equal(r.state().current.version, "1.0.0");
   assert.equal(r.state().pending, null);
@@ -191,6 +215,10 @@ test("a deploy the new flows confirm becomes the running version", async (t) => 
   });
   assert.equal(r.admin.state.deploys.length, 1);
   assert.equal(r.state().current.version, "1.0.0");
+  assert.equal(
+    (await r.device.check({ force: true, startedAt: 0 })).result,
+    "up-to-date",
+  );
 });
 
 test("flows that do not confirm are replaced by the ones before", async (t) => {
@@ -198,10 +226,16 @@ test("flows that do not confirm are replaced by the ones before", async (t) => {
   r.publish("1.0.0");
   assert.equal((await r.device.check({ startedAt: 0 })).result, "applied");
   await h.waitFor(() => r.admin.state.deploys.length === 2);
-  assert.deepEqual(r.admin.state.deploys[1].body, r.before);
+  assert.deepEqual(r.admin.state.deploys[1].body.flows, r.before);
   assert.equal(
     r.admin.state.deploys[1].headers["node-red-deployment-type"],
-    "full",
+    "nodes",
+  );
+  assert.deepEqual(
+    JSON.parse(
+      fs.readFileSync(path.join(r.stateDir, "replaced-flows.json"), "utf8"),
+    ),
+    h.flows(),
   );
   await h.waitFor(() => r.state().lastResult.result === "rolled-back");
   const state = r.state();
@@ -307,6 +341,16 @@ test("settings come from the properties, then from config.json", () => {
   assert.throws(read({ CHANNEL: "beta" }), /CHANNEL/);
   assert.throws(read({ PUBLIC_KEYS: "" }), /public key/);
   assert.throws(read({ INTERVAL_MINUTES: "0" }), /positive/);
+  assert.throws(read({ CONFIRM_SECONDS: "60" }), /180/);
+  assert.throws(
+    () =>
+      readSettings(
+        (n) => base[n],
+        Date.now,
+        () => ({ values: ["x"] }),
+      ),
+    /values/,
+  );
   assert.equal(
     readSettings((n) => ({ ...base, ADMIN_VERIFY_TLS: true })[n], Date.now)
       .adminInsecure,
@@ -318,4 +362,194 @@ test("settings come from the properties, then from config.json", () => {
   assert.deepEqual(readConfig(fs, path, dir), {});
   fs.writeFileSync(path.join(dir, "config.json"), "{");
   assert.throws(() => readConfig(fs, path, dir), /cannot be read/);
+});
+
+test("the watchdog keeps trying while Node-RED does not answer", async (t) => {
+  const r = await rig(t, { settings: { rollbackSeconds: 30 } });
+  r.publish("1.0.0");
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "applied");
+  r.admin.state.refuseWith = 503;
+  await h.waitFor(() => r.admin.state.deploys.length === 2);
+  r.admin.state.refuseWith = null;
+  await h.waitFor(() => r.admin.state.deploys.length === 3);
+  await h.waitFor(() => r.admin.state.flows[0].label === "Before");
+  assert.equal(r.state().lastResult.result, "rolled-back");
+});
+
+test("a deploy without an answer is judged by what became of it", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  r.admin.state.drop = true;
+  const outcome = await r.device.check({ startedAt: 0 });
+  assert.equal(outcome.result, "applied");
+  assert.match(outcome.message, /no answer/);
+  r.tick(61 * 1000);
+  const after = await r.device.check({ startedAt: 0 });
+  assert.equal(after.result, "error");
+  assert.match(after.message, /did not reach/);
+  assert.equal(r.state().current ?? null, null);
+  assert.deepEqual(r.state().refused, {});
+});
+
+test("a deploy that lost its watchdog is still confirmed", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  r.tick(301 * 1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
+  r.tick(120 * 1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "confirmed");
+});
+
+test("a change on the device is reported and not undone", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  const edited = r.before.map((n) =>
+    n.id === "n1" ? { ...n, name: "by hand" } : n,
+  );
+  r.admin.state.flows = edited;
+  const idle = await r.device.check({ startedAt: 0 });
+  assert.equal(idle.result, "changed-on-device");
+  assert.match(idle.message, /by hand \(n1\)/);
+
+  r.publish("1.0.0");
+  const held = await r.device.check({ force: true, startedAt: 0 });
+  assert.equal(held.result, "changed-on-device");
+  assert.match(held.message, /would undo/);
+  assert.equal(r.admin.state.deploys.length, 0);
+  assert.deepEqual(r.state().refused, {});
+
+  // A release that holds the change goes through without a question.
+  r.publish("1.1.0", {
+    pack: {
+      nodes: h
+        .flows()
+        .map((n) => (n.id === "n1" ? { ...n, name: "by hand" } : n)),
+    },
+  });
+  const taken = await r.device.check({ force: true, startedAt: 0 });
+  assert.equal(taken.result, "applied");
+  assert.equal(taken.version, "1.1.0");
+});
+
+test("the first release asks before it replaces what runs", async (t) => {
+  const r = await rig(t, {
+    enrolled: false,
+    settings: { confirmSeconds: 300 },
+  });
+  r.publish("1.0.0");
+  const asked = await r.device.check({ startedAt: 0 });
+  assert.equal(asked.result, "changed-on-device");
+  assert.match(asked.message, /nothing was delivered/);
+  assert.equal(r.admin.state.deploys.length, 0);
+  const taken = await r.device.check({ replace: true, startedAt: 0 });
+  assert.equal(taken.result, "applied");
+});
+
+test("a release the device runs already is taken without a deploy", async (t) => {
+  const r = await rig(t, { enrolled: false });
+  r.publish("1.0.0", { pack: { nodes: r.before } });
+  const outcome = await r.device.check({ startedAt: 0 });
+  assert.equal(outcome.result, "confirmed");
+  assert.equal(r.admin.state.deploys.length, 0);
+  assert.equal(r.state().current.version, "1.0.0");
+  assert.equal(
+    (await r.device.check({ force: true, startedAt: 0 })).result,
+    "up-to-date",
+  );
+});
+
+test("a deploy in the editor at the same moment wins", async (t) => {
+  const r = await rig(t);
+  r.publish("1.0.0");
+  r.admin.state.afterRead = () => {
+    r.admin.state.flows = [...r.before, { id: "late", type: "debug" }];
+  };
+  const outcome = await r.device.check({ startedAt: 0 });
+  assert.equal(outcome.result, "waiting");
+  assert.match(outcome.message, /editor/);
+  assert.equal(r.state().pending, null);
+  assert.deepEqual(r.state().refused, {});
+  assert.equal(r.admin.state.flows.length, 5);
+});
+
+test("values of the device are put in, and missing ones hold the release", async (t) => {
+  const values = {};
+  const r = await rig(t, { settings: { confirmSeconds: 300, values } });
+  const nodes = [
+    ...h.flows(),
+    { id: "v", type: "function", z: "tab1", func: 'return "@device:CAR_ID@";' },
+  ];
+  r.publish("1.0.0", { pack: { nodes } });
+  const blocked = await r.device.check({ startedAt: 0 });
+  assert.equal(blocked.result, "blocked");
+  assert.match(blocked.message, /CAR_ID/);
+  values.CAR_ID = "SECRET1";
+  const outcome = await r.device.check({ force: true, startedAt: 0 });
+  assert.equal(outcome.result, "applied");
+  const sent = r.admin.state.deploys[0].body.flows.find((n) => n.id === "v");
+  assert.equal(sent.func, 'return "SECRET1";');
+  assert.ok(!JSON.stringify(r.state()).includes("SECRET1"));
+});
+
+test("a package with a value taken out by hand is refused", async (t) => {
+  const r = await rig(t);
+  r.publish("1.0.0", {
+    pack: {
+      nodes: [...h.flows(), { id: "v", type: "debug", name: "VIN-REDACTED" }],
+    },
+  });
+  const outcome = await r.device.check({ startedAt: 0 });
+  assert.equal(outcome.result, "refused");
+  assert.match(outcome.message, /VIN-REDACTED/);
+  assert.equal(r.admin.state.deploys.length, 0);
+});
+
+test("a node type the device lacks holds the release", async (t) => {
+  const r = await rig(t);
+  r.publish("1.0.0", {
+    pack: { nodes: [...h.flows(), { id: "v", type: "tuya", z: "tab1" }] },
+  });
+  const outcome = await r.device.check({ startedAt: 0 });
+  assert.equal(outcome.result, "blocked");
+  assert.match(outcome.message, /tuya/);
+});
+
+test("nothing is deployed while the installation is busy", async (t) => {
+  let answer = '{"running":true}';
+  const busy = await h.listen((req, res) => res.end(answer));
+  t.after(() => busy.close());
+  const r = await rig(t, {
+    settings: { holdUrl: busy.url, confirmSeconds: 300 },
+  });
+  r.publish("1.0.0");
+  for (const text of ['{"running":true}', "{}", "no json"]) {
+    answer = text;
+    const held = await r.device.check({ startedAt: 0 });
+    assert.equal(held.result, "waiting", text);
+    assert.equal(r.admin.state.deploys.length, 0);
+  }
+  // It looks again with the next minute, not with the next interval.
+  answer = '{"running":false}';
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "applied");
+});
+
+test("a token GitHub does not accept is named as the reason", async (t) => {
+  const r = await rig(t);
+  r.publish("1.0.0");
+  const cases = [
+    [{ status: 401 }, /wrong, expired or revoked/],
+    [{ status: 404 }, /token does not reach example\/installation/],
+    [
+      { status: 403, headers: { "x-ratelimit-remaining": "0" } },
+      /no more requests/,
+    ],
+  ];
+  for (const [answer, message] of cases) {
+    r.github.state.answer = answer;
+    const outcome = await r.device.check({ force: true, startedAt: 0 });
+    assert.equal(outcome.result, "error");
+    assert.match(outcome.message, message);
+    assert.ok(!outcome.message.includes("secret-token"));
+  }
+  assert.deepEqual(r.state().refused, {});
 });

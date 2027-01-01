@@ -10,9 +10,6 @@
 // folder, under the fixed identifier the build gives it.
 const DELIVERY_SUBFLOW_ID = "c3b0f10de11e0001";
 
-// The manifest schema this flow reads.
-const MANIFEST_SCHEMA = 1;
-
 // A version as the pipeline writes it: `X.Y.Z` or `X.Y.Z-pre.N`, three numbers
 // without a leading zero, N from 1.
 const NUMBER = "(0|[1-9][0-9]*)";
@@ -50,9 +47,11 @@ function versionOfTag(tag, unit) {
   return parseVersion(tag.slice(prefix.length));
 }
 
-// The names of the two assets a release of the unit carries.
-function assetNames(tag) {
-  return { archive: `${tag}.tar.gz`, signature: `${tag}.tar.gz.sig` };
+// The names of the two assets a release of the unit carries: the archive as the
+// build `node-red` of the pipeline names it, and its signature beside it.
+function assetNames(unit, version) {
+  const archive = `${unit}-${version}.tar.gz`;
+  return { archive, signature: `${archive}.sig` };
 }
 
 // The newest release of the unit that the channel may take and that is newer
@@ -75,7 +74,7 @@ function selectRelease(releases, { unit, channel, current, refused }) {
     if (Object.prototype.hasOwnProperty.call(passed, version.text)) continue;
     if (running && compareVersions(version, running) <= 0) continue;
     if (best && compareVersions(version, best.version) <= 0) continue;
-    const names = assetNames(release.tag_name);
+    const names = assetNames(unit, version.text);
     const assets = Array.isArray(release.assets) ? release.assets : [];
     const archive = assets.find((asset) => asset.name === names.archive);
     const signature = assets.find((asset) => asset.name === names.signature);
@@ -197,11 +196,6 @@ function readManifest(files, { unit, version }) {
   ) {
     throw new Error("manifest.json is not an object");
   }
-  if (manifest.schema !== MANIFEST_SCHEMA) {
-    throw new Error(
-      `manifest schema ${manifest.schema} is not ${MANIFEST_SCHEMA}`,
-    );
-  }
   if (manifest.unit !== unit) {
     throw new Error(
       `the package is for unit "${manifest.unit}", not "${unit}"`,
@@ -211,9 +205,6 @@ function readManifest(files, { unit, version }) {
     throw new Error(
       `the package carries version ${manifest.version}, its release ${version}`,
     );
-  }
-  if (!Array.isArray(manifest.flows) || manifest.flows.length === 0) {
-    throw new Error("the manifest names no flow file");
   }
   const modules = manifest.modules === undefined ? {} : manifest.modules;
   if (
@@ -227,20 +218,33 @@ function readManifest(files, { unit, version }) {
     unit: manifest.unit,
     version: manifest.version,
     commit: typeof manifest.commit === "string" ? manifest.commit : null,
-    flows: manifest.flows,
     modules,
   };
 }
 
-// The flows of a package: the flow files the manifest names, one after the
-// other. They must hold nodes with unique identifiers and use the delivery
-// subflow, so that the device can still fetch the release after this one.
-function readFlows(files, manifest) {
+// Whether a file of the package is a flow file, by the names the pipeline packs:
+// `flows.json` and `flows_<hostname>.json`.
+function isFlowFile(path) {
+  const name = path.split("/").pop();
+  return name === "flows.json" || /^flows_.+\.json$/.test(name);
+}
+
+// The flows of a package: its flow files, one after the other in the order of
+// the archive. They must hold nodes with unique identifiers and use the
+// delivery subflow, so that the device can still fetch the release after this
+// one.
+function readFlows(files) {
   const flows = [];
   const ids = new Set();
-  for (const path of manifest.flows) {
+  const paths = [...files.keys()].filter(isFlowFile);
+  if (paths.length === 0) throw new Error("the package holds no flow file");
+  for (const path of paths) {
+    if (path.endsWith("_cred.json")) {
+      throw new Error(
+        `${path} is a credentials file; a package never holds one`,
+      );
+    }
     const raw = files.get(path);
-    if (!raw) throw new Error(`the flow file ${path} is not in the package`);
     let nodes;
     try {
       nodes = JSON.parse(raw.toString("utf8"));
@@ -279,9 +283,184 @@ function readFlows(files, manifest) {
   return flows;
 }
 
+// A value only the device holds stands in the released flows as
+// `@device:NAME@`. The name is the key of the value in config.json.
+const DEVICE_VALUE = /@device:([A-Z][A-Z0-9_]*)@/g;
+
+// A value an export had taken out by hand, such as `VIN-REDACTED`. Deployed, it
+// would overwrite the real value on the device.
+const REDACTED = /\b[A-Z][A-Z0-9_]*-REDACTED\b/;
+
+// Applies `change` to every string inside a value, keys left alone.
+function mapStrings(value, change) {
+  if (typeof value === "string") return change(value);
+  if (Array.isArray(value))
+    return value.map((item) => mapStrings(item, change));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        mapStrings(item, change),
+      ]),
+    );
+  }
+  return value;
+}
+
+// Whether a node belongs to this subflow, whose code speaks of both forms and
+// holds neither.
+const isOwn = (node) => node.z === DELIVERY_SUBFLOW_ID;
+
+// Throws when a flow holds a value that was taken out by hand.
+function refuseRedacted(flows) {
+  for (const node of flows) {
+    if (isOwn(node)) continue;
+    mapStrings(node, (text) => {
+      const found = REDACTED.exec(text);
+      if (found) {
+        throw new Error(
+          `node ${node.id} holds "${found[0]}", which would overwrite the value on the device; write it as @device:NAME@`,
+        );
+      }
+      return text;
+    });
+  }
+}
+
+// The flows with the values of the device in place of their names, and the
+// names the device holds no value for. A value may stand in the code of a
+// function node, so it must not hold what ends a string there. An error names
+// the value, never what it holds.
+function fillDeviceValues(flows, values) {
+  const missing = new Set();
+  const fill = (text) =>
+    text.replace(DEVICE_VALUE, (whole, name) => {
+      const value = Object.prototype.hasOwnProperty.call(values, name)
+        ? values[name]
+        : undefined;
+      if (value === undefined || value === "") {
+        missing.add(name);
+        return whole;
+      }
+      if (
+        typeof value !== "string" ||
+        /["'`\\\u0000-\u001f\u2028\u2029]|\$\{/.test(value)
+      ) {
+        throw new Error(
+          `the device's value ${name} is not a text without quotes, backslashes and line breaks`,
+        );
+      }
+      return value;
+    });
+  const filled = flows.map((node) =>
+    isOwn(node) ? node : mapStrings(node, fill),
+  );
+  return { flows: filled, missing: [...missing].sort() };
+}
+
+// A value as text that does not depend on the order of its keys.
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value === undefined ? null : value);
+}
+
+// The nodes by identifier, each as text to compare. Credentials are left out,
+// as the Admin API never returns them, and so is the list of modules the editor
+// writes into `global-config`, which changes nothing in what the flows do.
+function comparable(flows) {
+  const byId = new Map();
+  for (const node of flows) {
+    const { credentials, ...rest } = node;
+    if (rest.type === "global-config") delete rest.modules;
+    byId.set(node.id, canonical(rest));
+  }
+  return byId;
+}
+
+// The identifiers of the nodes that are not the same in both flows.
+function differingNodes(one, other) {
+  const a = comparable(one);
+  const b = comparable(other);
+  return [...new Set([...a.keys(), ...b.keys()])].filter(
+    (id) => a.get(id) !== b.get(id),
+  );
+}
+
+// The nodes somebody changed on the device since the last delivery that the
+// new flows would undo. A change the new flows hold as well is not among them,
+// so a change that went through the repository is delivered without a question.
+// Without flows delivered before, every difference counts.
+function undoneChanges(running, delivered, next) {
+  const undone = new Set(differingNodes(running, next));
+  if (!delivered) return [...undone];
+  return differingNodes(running, delivered).filter((id) => undone.has(id));
+}
+
+// A few of the nodes by name or type, for a message.
+function describeNodes(ids, ...sources) {
+  const names = ids.slice(0, 5).map((id) => {
+    const node = sources
+      .flatMap((flows) => flows || [])
+      .find((candidate) => candidate.id === id);
+    const label = node && (node.label || node.name || node.type);
+    return label ? `${label} (${id})` : id;
+  });
+  const more = ids.length - names.length;
+  return `${names.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
+
+// The flows with the list of modules the running `global-config` has. Any
+// change of that node makes Node-RED restart every flow, whatever the
+// deployment type, and this list is the editor's note, not a setting.
+function keepModuleList(flows, running) {
+  return flows.map((node) => {
+    if (node.type !== "global-config") return node;
+    const own = running.find(
+      (other) => other.id === node.id && other.type === node.type,
+    );
+    if (!own) return node;
+    const { modules, ...rest } = node;
+    return own.modules === undefined ? rest : { ...rest, modules: own.modules };
+  });
+}
+
+// What Node-RED knows without a node module.
+const OWN_TYPES = new Set(["tab", "subflow", "group", "global-config"]);
+
+// The node types of the flows the device cannot run. With a type missing,
+// Node-RED starts nothing of what a deploy changed. `nodes` is the answer of
+// GET /nodes of the Admin API.
+function missingTypes(flows, nodes) {
+  const known = new Set();
+  for (const set of Array.isArray(nodes) ? nodes : []) {
+    if (!set || set.enabled === false || !Array.isArray(set.types)) continue;
+    for (const type of set.types) known.add(type);
+  }
+  const subflows = new Set(
+    flows
+      .filter((node) => node.type === "subflow")
+      .map((node) => `subflow:${node.id}`),
+  );
+  const missing = new Set();
+  for (const { type } of flows) {
+    if (!OWN_TYPES.has(type) && !subflows.has(type) && !known.has(type))
+      missing.add(type);
+  }
+  return [...missing].sort();
+}
+
 // The modules the manifest needs that the device lacks, and the ones it has
-// at another version. `nodes` is the answer of GET /nodes of the Admin API.
-function checkModules(modules, nodes) {
+// at another version. `nodes` is the answer of GET /nodes of the Admin API,
+// which knows the modules that bring nodes; `versionOf` answers for one a
+// function node imports, which brings none.
+function checkModules(modules, nodes, versionOf = () => null) {
   const installed = new Map();
   for (const set of Array.isArray(nodes) ? nodes : []) {
     if (set && typeof set.module === "string")
@@ -291,6 +470,10 @@ function checkModules(modules, nodes) {
   const differing = [];
   for (const [module, version] of Object.entries(modules)) {
     if (module === "node-red") continue;
+    if (!installed.has(module)) {
+      const found = versionOf(module);
+      if (found) installed.set(module, found);
+    }
     if (!installed.has(module)) missing.push(module);
     else if (version && installed.get(module) !== version) {
       differing.push(
@@ -303,7 +486,6 @@ function checkModules(modules, nodes) {
 
 module.exports = {
   DELIVERY_SUBFLOW_ID,
-  MANIFEST_SCHEMA,
   parseVersion,
   compareVersions,
   versionOfTag,
@@ -314,5 +496,12 @@ module.exports = {
   readTar,
   readManifest,
   readFlows,
+  refuseRedacted,
+  fillDeviceValues,
+  differingNodes,
+  undoneChanges,
+  describeNodes,
+  keepModuleList,
+  missingTypes,
   checkModules,
 };

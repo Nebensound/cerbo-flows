@@ -10,6 +10,9 @@ const core = require("./core.js");
 
 const MAX_REDIRECTS = 5;
 
+// How long after the deadline a deploy is left to the watchdog.
+const WATCHDOG_GRACE_MS = 2 * 60 * 1000;
+
 function createDevice(modules, settings, { watchdogSource } = {}) {
   const { fs, path, zlib, crypto, child_process: childProcess } = modules;
   // A function node runs in a context of its own without the globals of
@@ -17,6 +20,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   const { URL } = modules.url;
   const stateFile = path.join(settings.stateDir, "state.json");
   const previousFile = path.join(settings.stateDir, "previous-flows.json");
+  const deliveredFile = path.join(settings.stateDir, "delivered-flows.json");
   const watchdogFile = path.join(settings.stateDir, "watchdog.js");
 
   // One HTTP request, following redirects. The Authorization header is not
@@ -93,7 +97,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
 
   function admin(route, options = {}) {
     const headers = {
-      "Node-RED-API-Version": "v1",
+      "Node-RED-API-Version": "v2",
       ...(options.headers || {}),
     };
     if (settings.adminToken)
@@ -103,6 +107,38 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
       headers,
       insecure: settings.adminInsecure,
     });
+  }
+
+  // What GitHub means when it does not let the device read. It answers 404, not
+  // 403, for a private repository the token does not reach.
+  function expectGithub(response, what) {
+    const { status } = response;
+    if (status === 401) {
+      throw new Error(
+        settings.token
+          ? "GitHub does not accept the token of this device (401): it is wrong, expired or revoked. Put a new one into config.json."
+          : "GitHub asks for a token (401) and this device has none in config.json.",
+      );
+    }
+    if (
+      (status === 403 || status === 429) &&
+      (response.headers["retry-after"] ||
+        response.headers["x-ratelimit-remaining"] === "0")
+    ) {
+      throw new Error(
+        `GitHub allows no more requests for now (${status}); the next check tries again`,
+      );
+    }
+    if (status === 403 || status === 404) {
+      throw new Error(
+        `GitHub does not show ${what} to this device (${status}): ${
+          settings.token
+            ? "the token does not reach"
+            : "without a token the device cannot read"
+        } ${settings.repository}, or the repository does not exist`,
+      );
+    }
+    return expectOk(response, what);
   }
 
   function expectOk(response, what) {
@@ -126,12 +162,73 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   function writeAtomic(file, text) {
     fs.mkdirSync(settings.stateDir, { recursive: true });
     const temporary = `${file}.tmp`;
-    fs.writeFileSync(temporary, text);
+    // The flows hold the values of the device, so only its own user reads them.
+    fs.writeFileSync(temporary, text, { mode: 0o600 });
     fs.renameSync(temporary, file);
   }
 
   function saveState(state) {
     writeAtomic(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+  }
+
+  function readDelivered() {
+    try {
+      return JSON.parse(fs.readFileSync(deliveredFile, "utf8"));
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  async function runningFlows() {
+    const answer = JSON.parse(
+      expectOk(await admin("/flows"), "GET /flows").body.toString("utf8"),
+    );
+    if (!answer || !Array.isArray(answer.flows) || !answer.rev)
+      throw new Error("GET /flows did not return flows with their revision");
+    return answer;
+  }
+
+  // The version of a module in the user directory of Node-RED, which holds the
+  // state folder.
+  function installedVersion(module) {
+    if (module.split("/").includes("..")) return null;
+    try {
+      const file = path.join(
+        path.dirname(settings.stateDir),
+        "node_modules",
+        module,
+        "package.json",
+      );
+      return JSON.parse(fs.readFileSync(file, "utf8")).version || null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Why nothing may be deployed right now, or null. The installation names an
+  // address that answers JSON and the field of it that is true while it must
+  // not be disturbed. An address that gives no answer holds the deploy as well.
+  async function holdReason() {
+    if (!settings.holdUrl) return null;
+    try {
+      const response = expectOk(
+        await request(settings.holdUrl, {
+          insecure: settings.adminInsecure,
+          timeoutMs: 10000,
+        }),
+        "HOLD_URL",
+      );
+      const value = JSON.parse(response.body.toString("utf8"))[
+        settings.holdField
+      ];
+      if (value === false) return null;
+      return value === true
+        ? `the installation is busy (${settings.holdField})`
+        : `HOLD_URL gives no true or false in "${settings.holdField}"`;
+    } catch (error) {
+      return `HOLD_URL gives no answer: ${error.message}`;
+    }
   }
 
   function finish(state, outcome) {
@@ -145,18 +242,18 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   // reason when anything about it is wrong.
   async function fetchPackage(release) {
     if (!release.archive || !release.signature) {
-      const names = core.assetNames(release.tag);
+      const names = core.assetNames(settings.unit, release.version.text);
       // Assets can still be attached to a release, so this is not a refusal.
       throw new Error(
         `release ${release.tag} lacks ${names.archive} or ${names.signature}`,
       );
     }
     const keys = core.parsePublicKeys(settings.publicKeys, crypto);
-    const archive = expectOk(
+    const archive = expectGithub(
       await github(release.archive.url, "application/octet-stream"),
       `the asset ${release.archive.name}`,
     ).body;
-    const signature = expectOk(
+    const signature = expectGithub(
       await github(release.signature.url, "application/octet-stream"),
       `the asset ${release.signature.name}`,
     ).body;
@@ -173,7 +270,8 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         unit: settings.unit,
         version: release.version.text,
       });
-      const flows = core.readFlows(files, manifest);
+      const flows = core.readFlows(files);
+      core.refuseRedacted(flows);
       return { manifest, flows };
     } catch (error) {
       error.refuse = true;
@@ -181,12 +279,20 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     }
   }
 
-  async function apply(state, release, delivered) {
-    const previous = expectOk(await admin("/flows"), "GET /flows");
-    const previousFlows = JSON.parse(previous.body.toString("utf8"));
-    if (!Array.isArray(previousFlows))
-      throw new Error("GET /flows did not return an array");
-    writeAtomic(previousFile, `${JSON.stringify(previousFlows)}\n`);
+  // Takes the flows of a release as the ones this device was brought to.
+  function settle(state, { version, tag, commit, at }) {
+    state.current = {
+      version,
+      tag,
+      commit,
+      appliedAt: new Date(at).toISOString(),
+    };
+    state.pending = null;
+    state.replace = null;
+  }
+
+  async function apply(state, release, delivered, running) {
+    writeAtomic(previousFile, `${JSON.stringify(running.flows)}\n`);
 
     const requestedAt = settings.now();
     const deadline = requestedAt + settings.confirmSeconds * 1000;
@@ -194,6 +300,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
       version: release.version.text,
       tag: release.tag,
       commit: delivered.manifest.commit,
+      previousRev: running.rev,
       requestedAt,
       deadline,
     };
@@ -202,6 +309,10 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
       version: release.version.text,
       at: new Date(requestedAt).toISOString(),
     };
+    writeAtomic(
+      `${deliveredFile}.pending`,
+      `${JSON.stringify(delivered.flows)}\n`,
+    );
     saveState(state);
 
     writeAtomic(watchdogFile, watchdogSource);
@@ -213,6 +324,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         release.version.text,
         String(deadline),
         settings.adminUrl,
+        String(settings.rollbackSeconds),
       ],
       {
         detached: true,
@@ -224,36 +336,72 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         },
       },
     );
-    await new Promise((resolve, reject) => {
-      watchdog.once("spawn", resolve);
-      watchdog.once("error", (error) =>
-        reject(new Error(`the watchdog did not start: ${error.message}`)),
-      );
-    });
+    try {
+      await new Promise((resolve, reject) => {
+        watchdog.once("spawn", resolve);
+        watchdog.once("error", reject);
+      });
+    } catch (error) {
+      state.pending = null;
+      return finish(state, {
+        result: "error",
+        version: release.version.text,
+        message: `the watchdog did not start: ${error.message}`,
+      });
+    }
     watchdog.unref();
 
     // From here on the running flows, this one among them, may be stopped at
-    // any moment. After a successful deploy this instance writes nothing more:
-    // the new flows confirm, or the watchdog returns to these.
-    const response = await admin("/flows", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Node-RED-Deployment-Type": "full",
-      },
-      body: JSON.stringify(delivered.flows),
-    });
-    if (response.status >= 200 && response.status <= 299) {
+    // any moment. Unless Node-RED refuses the flows, this instance writes
+    // nothing more: a later run confirms, or the watchdog returns to the flows
+    // before. That holds for a request without an answer too, since nobody
+    // knows what became of it.
+    //
+    // `nodes` restarts the changed nodes only, and the revision makes Node-RED
+    // refuse the deploy when somebody deployed since the flows were read.
+    let response;
+    try {
+      response = await admin("/flows", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Node-RED-Deployment-Type": "nodes",
+        },
+        body: JSON.stringify({ flows: delivered.flows, rev: running.rev }),
+      });
+    } catch (error) {
       return {
         result: "applied",
         version: release.version.text,
-        message: "waiting for the new flows to confirm",
+        message: `Node-RED gave no answer to the deploy (${error.message}); waiting for what became of it`,
+      };
+    }
+    if (response.status < 400 || response.status > 499) {
+      return {
+        result: "applied",
+        version: release.version.text,
+        message: `Node-RED answered ${response.status}; waiting for the new flows to confirm`,
       };
     }
     const fresh = loadState();
-    const reason = `Node-RED refused the flows with ${response.status}`;
-    fresh.refused = { ...fresh.refused, [release.version.text]: reason };
     fresh.pending = null;
+    if (response.status === 409) {
+      return finish(again(fresh), {
+        result: "waiting",
+        version: release.version.text,
+        message: "somebody deployed in the editor at the same moment",
+      });
+    }
+    const reason = `Node-RED refused the flows with ${response.status}`;
+    // A refused login says nothing about the release.
+    if (response.status === 401 || response.status === 403) {
+      return finish(fresh, {
+        result: "error",
+        version: release.version.text,
+        message: reason,
+      });
+    }
+    fresh.refused = { ...fresh.refused, [release.version.text]: reason };
     return finish(fresh, {
       result: "refused",
       version: release.version.text,
@@ -261,34 +409,57 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     });
   }
 
-  // One run: confirm a deploy that started this instance, then look for a
-  // newer release when the interval has passed or the run is forced.
-  async function check({ force = false, startedAt }) {
+  // Lets the next minute look again instead of the next interval.
+  function again(state) {
+    state.lastCheck = null;
+    return state;
+  }
+
+  // What became of a deploy that waits. The new flows are confirmed once this
+  // flow has run among them for a while: an instance that came up with a
+  // restart of Node-RED counts from that restart, so flows that bring Node-RED
+  // down again and again never confirm.
+  async function confirm(state, startedAt) {
+    const { pending } = state;
+    const ranFor = settings.now() - Math.max(pending.requestedAt, startedAt);
+    const waiting = {
+      result: "waiting",
+      version: pending.version,
+      message: "a deploy is waiting for confirmation",
+    };
+    // At the deadline the watchdog decides, and the two must not both. A deploy
+    // that still waits well after it has lost its watchdog to a restart of the
+    // device, and is judged here.
+    const late = settings.now() - pending.deadline;
+    if (late >= 0 && late < WATCHDOG_GRACE_MS) return waiting;
+    if (ranFor < settings.settleSeconds * 1000) return waiting;
+    const running = await runningFlows();
+    if (running.rev === pending.previousRev) {
+      state.pending = null;
+      return finish(state, {
+        result: "error",
+        version: pending.version,
+        message: "the deploy did not reach Node-RED; the flows are as before",
+      });
+    }
+    if (fs.existsSync(`${deliveredFile}.pending`))
+      fs.renameSync(`${deliveredFile}.pending`, deliveredFile);
+    settle(state, { ...pending, at: pending.requestedAt });
+    return finish(state, { result: "confirmed", version: pending.version });
+  }
+
+  // One run: see what became of a deploy, then look for a newer release when
+  // the interval has passed or the run is forced. `replace` allows the next
+  // release to undo changes made on the device.
+  async function check({ force = false, replace = false, startedAt }) {
     const state = loadState();
     state.refused = state.refused || {};
-
-    if (state.pending && state.pending.requestedAt < startedAt) {
-      const confirmed = state.pending;
-      state.current = {
-        version: confirmed.version,
-        tag: confirmed.tag,
-        commit: confirmed.commit,
-        appliedAt: new Date(confirmed.requestedAt).toISOString(),
-      };
-      state.pending = null;
-      return finish(state, { result: "confirmed", version: confirmed.version });
-    }
-    if (state.pending) {
-      return {
-        result: "waiting",
-        version: state.pending.version,
-        message: "a deploy is waiting for confirmation",
-      };
-    }
+    if (state.pending) return confirm(state, startedAt);
 
     const interval = settings.intervalMinutes * 60 * 1000;
     if (
       !force &&
+      !replace &&
       state.lastCheck &&
       settings.now() - state.lastCheck < interval
     )
@@ -296,9 +467,10 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     state.lastCheck = settings.now();
 
     const current = state.current ? state.current.version : null;
-    let release;
+    let release = null;
+    let step;
     try {
-      const listing = expectOk(
+      const listing = expectGithub(
         await github(
           `${settings.apiUrl.replace(/\/$/, "")}/repos/${settings.repository}/releases?per_page=100`,
           "application/vnd.github+json",
@@ -311,79 +483,135 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         current,
         refused: state.refused,
       });
+      if (replace && release) state.replace = release.version.text;
+      step = release
+        ? await prepare(state, release)
+        : { outcome: await compareWithDelivered(current) };
     } catch (error) {
+      const version = release ? release.version.text : current;
+      if (error.refuse) state.refused[version] = error.message;
       return finish(state, {
-        result: "error",
-        version: current,
+        result: error.refuse ? "refused" : "error",
+        version,
         message: error.message,
       });
     }
-    if (!release)
-      return finish(state, { result: "up-to-date", version: current });
+    if (step.outcome) return finish(state, step.outcome);
+    return apply(state, release, step.delivered, step.running);
+  }
 
-    let delivered;
-    try {
-      delivered = await fetchPackage(release);
-      const nodes = expectOk(
+  // Without a newer release: whether the device still runs what was delivered.
+  async function compareWithDelivered(version) {
+    const delivered = readDelivered();
+    if (!delivered) return { result: "up-to-date", version };
+    const { flows } = await runningFlows();
+    const changed = core.differingNodes(flows, delivered);
+    if (changed.length === 0) return { result: "up-to-date", version };
+    return {
+      result: "changed-on-device",
+      version,
+      changed: changed.length,
+      message: `changed on the device since the delivery: ${core.describeNodes(changed, flows, delivered)}`,
+    };
+  }
+
+  // Everything before the deploy. Returns the flows to deploy, or the outcome
+  // that ends the run here.
+  async function prepare(state, release) {
+    const version = release.version.text;
+    const outcome = (result, message, more = {}) => ({
+      outcome: { result, version, message, ...more },
+    });
+    const applying = settings.mode === "apply";
+    const hold = async () => {
+      const reason = applying ? await holdReason() : null;
+      if (reason) again(state);
+      return reason;
+    };
+    let reason = await hold();
+    if (reason) return outcome("waiting", reason);
+
+    const delivered = await fetchPackage(release);
+    const nodes = JSON.parse(
+      expectOk(
         await admin("/nodes", { headers: { Accept: "application/json" } }),
         "GET /nodes",
+      ).body.toString("utf8"),
+    );
+    // What is missing can be put on the device, which lets the same release
+    // through, so the version is not refused.
+    const modulesCheck = core.checkModules(
+      delivered.manifest.modules,
+      nodes,
+      installedVersion,
+    );
+    if (modulesCheck.missing.length > 0) {
+      return outcome(
+        "blocked",
+        `modules missing on the device: ${modulesCheck.missing.join(", ")}`,
       );
-      const modulesCheck = core.checkModules(
-        delivered.manifest.modules,
-        JSON.parse(nodes.body.toString("utf8")),
+    }
+    const types = core.missingTypes(delivered.flows, nodes);
+    if (types.length > 0) {
+      return outcome(
+        "blocked",
+        `node types missing on the device: ${types.join(", ")}`,
       );
-      if (modulesCheck.missing.length > 0) {
-        // Installing the modules lets the same release through, so the
-        // version is not refused.
-        return finish(state, {
-          result: "blocked",
-          version: release.version.text,
-          message: `modules missing on the device: ${modulesCheck.missing.join(", ")}`,
-        });
-      }
-      delivered.differing = modulesCheck.differing;
-    } catch (error) {
-      if (!error.refuse) {
-        return finish(state, {
-          result: "error",
-          version: release.version.text,
-          message: error.message,
-        });
-      }
-      state.refused[release.version.text] = error.message;
-      return finish(state, {
-        result: "refused",
-        version: release.version.text,
-        message: error.message,
-      });
+    }
+    const filled = core.fillDeviceValues(delivered.flows, settings.values);
+    if (filled.missing.length > 0) {
+      return outcome(
+        "blocked",
+        `values missing in config.json: ${filled.missing.join(", ")}`,
+      );
     }
 
-    if (settings.mode !== "apply") {
-      return finish(state, {
-        result: "available",
-        version: release.version.text,
-        message: `verified, not applied (mode ${settings.mode})`,
-        differing: delivered.differing,
+    const running = await runningFlows();
+    const flows = core.keepModuleList(filled.flows, running.flows);
+    const { differing } = modulesCheck;
+    if (core.differingNodes(running.flows, flows).length === 0) {
+      if (!applying)
+        return outcome("available", "the device runs these flows already");
+      writeAtomic(deliveredFile, `${JSON.stringify(flows)}\n`);
+      settle(state, {
+        version,
+        tag: release.tag,
+        commit: delivered.manifest.commit,
+        at: settings.now(),
       });
+      return outcome("confirmed", "the device ran these flows already");
     }
-    try {
-      return await apply(state, release, delivered);
-    } catch (error) {
-      const fresh = loadState();
-      fresh.pending = null;
-      return finish(fresh, {
-        result: "error",
-        version: release.version.text,
-        message: error.message,
-      });
+
+    const base = readDelivered();
+    const undone = core.undoneChanges(running.flows, base, flows);
+    if (undone.length > 0 && state.replace !== version) {
+      const what = core.describeNodes(undone, running.flows, flows);
+      return outcome(
+        "changed-on-device",
+        base
+          ? `${version} would undo changes made on the device: ${what}. Bring them into the repository, or send "replace".`
+          : `nothing was delivered to this device yet, and ${version} differs from what it runs: ${what}. Send "replace" to take the release.`,
+        { changed: undone.length, differing },
+      );
     }
+    if (!applying) {
+      return outcome(
+        "available",
+        `verified, not applied (mode ${settings.mode})`,
+        { differing },
+      );
+    }
+    reason = await hold();
+    if (reason) return outcome("waiting", reason);
+    return { delivered: { ...delivered, flows }, running };
   }
 
   return { check, request, loadState };
 }
 
 // The file on the device that holds what the device alone knows: the token it
-// fetches with and the public keys it verifies with. It is written once when
+// fetches with, the public keys it verifies with and the values that stand in
+// the released flows by name only. It is written once when
 // the device is enrolled and is never part of a package, so a deploy cannot
 // take it away, whatever the identifiers of the new flows.
 function readConfig(fs, path, stateDir) {
@@ -448,6 +676,11 @@ function readSettings(get, now, readConfigOf) {
     nodeBinary: text("NODE_BINARY", "node"),
     intervalMinutes: number("INTERVAL_MINUTES", "60"),
     confirmSeconds: number("CONFIRM_SECONDS", "300"),
+    rollbackSeconds: 600,
+    settleSeconds: 60,
+    holdUrl: text("HOLD_URL", ""),
+    holdField: text("HOLD_FIELD", "running"),
+    values: config.values || {},
     now,
   };
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(settings.repository)) {
@@ -460,6 +693,17 @@ function readSettings(get, now, readConfigOf) {
   }
   if (settings.channel !== "stable" && settings.channel !== "test") {
     throw new Error('CHANNEL must be "stable" or "test"');
+  }
+  // A run comes every minute and the first one 20 seconds after a start, so a
+  // shorter time would undo flows that are well.
+  if (settings.confirmSeconds < 180)
+    throw new Error("CONFIRM_SECONDS must be 180 or more");
+  if (
+    settings.values === null ||
+    typeof settings.values !== "object" ||
+    Array.isArray(settings.values)
+  ) {
+    throw new Error("values in config.json must be an object");
   }
   if (!settings.publicKeys) throw new Error("no public key is set");
   return settings;
