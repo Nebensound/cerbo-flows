@@ -729,6 +729,23 @@ test("a redirect to no address and an endless answer are errors", async (t) => {
   await assert.rejects(r.device.request(slow.url), /took too long|broke off/);
 });
 
+test("an answer that is too large is not kept", async (t) => {
+  const r = await rig(t);
+  const large = await h.listen((req, res) => res.end("x".repeat(2000)));
+  t.after(() => large.close());
+  await assert.rejects(
+    r.device.request(large.url, { maxBytes: 1999 }),
+    /more than the 1999 bytes/,
+  );
+  const whole = await r.device.request(large.url, { maxBytes: 2000 });
+  assert.equal(whole.body.length, 2000);
+
+  r.publish("1.0.0", { signature: "A".repeat(2000) });
+  const outcome = await r.device.check({ startedAt: 0 });
+  assert.equal(outcome.result, "error");
+  assert.match(outcome.message, /more than the 1024 bytes/);
+});
+
 test("redirects do not prolong the time limit of a request", async (t) => {
   const r = await rig(t);
   const hops = await h.listen((req, res) => {
@@ -753,7 +770,7 @@ test("no deploy starts while the watchdog puts the flows back", async (t) => {
   r.publish("1.0.1");
   const during = await r.device.check({ force: true, startedAt: 0 });
   assert.equal(during.result, "waiting");
-  assert.match(during.message, /putting the flows before back/);
+  assert.match(during.message, /putting the flows before back.*again/);
   assert.equal(r.state().lastResult.result, "rolling-back");
   const file = path.join(r.stateDir, "previous-flows.json");
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), r.before);

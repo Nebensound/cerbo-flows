@@ -23,6 +23,11 @@ const ROLLBACK_GRACE_MS = 5 * 60 * 1000;
 
 const RELEASES_PER_PAGE = 100;
 
+// How much an answer may hold: it is kept in memory, which Node-RED shares with
+// everything else on the device, and an asset is not verified before.
+const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
+const MAX_SIGNATURE_BYTES = 1024;
+
 // Takes the state folder for one run: two runs at once, also of two instances
 // of the subflow, would write over each other's state. Returns what gives it
 // back, or null while another run holds it. The mark sits on an object all
@@ -82,7 +87,22 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         },
         (res) => {
           const chunks = [];
-          res.on("data", (chunk) => chunks.push(chunk));
+          const maxBytes = options.maxBytes || MAX_ANSWER_BYTES;
+          let size = 0;
+          res.on("data", (chunk) => {
+            size += chunk.length;
+            if (size <= maxBytes) {
+              chunks.push(chunk);
+              return;
+            }
+            chunks.length = 0;
+            reject(
+              new Error(
+                `${target.origin} sends more than the ${maxBytes} bytes allowed`,
+              ),
+            );
+            req.destroy();
+          });
           res.on("error", reject);
           res.on("aborted", () =>
             reject(new Error(`the answer of ${target.origin} broke off`)),
@@ -144,10 +164,10 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     });
   }
 
-  function github(url, accept) {
+  function github(url, accept, maxBytes) {
     const headers = { Accept: accept, "X-GitHub-Api-Version": "2022-11-28" };
     if (settings.token) headers.Authorization = `Bearer ${settings.token}`;
-    return request(url, { headers });
+    return request(url, { headers, maxBytes });
   }
 
   function admin(route, options = {}) {
@@ -314,7 +334,11 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
       `the asset ${release.archive.name}`,
     ).body;
     const signature = expectGithub(
-      await github(release.signature.url, "application/octet-stream"),
+      await github(
+        release.signature.url,
+        "application/octet-stream",
+        MAX_SIGNATURE_BYTES,
+      ),
       `the asset ${release.signature.name}`,
     ).body;
     // From here on a failure lies in the release itself, which stays as it
@@ -607,8 +631,14 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     core.parsePublicKeys(settings.publicKeys, crypto);
     const state = loadState();
     state.refused = state.refused || {};
-    if (state.pending)
-      return confirm(state, { startedAt, deployId, isRunning });
+    if (state.pending) {
+      const outcome = await confirm(state, { startedAt, deployId, isRunning });
+      // The state belongs to the watchdog as well, and a permission to replace
+      // was given for what was known then, so neither is kept for later.
+      if ((force || replace) && outcome.result === "waiting")
+        outcome.message += "; send the message again when it is done";
+      return outcome;
+    }
 
     // The watchdog has no output of its own, so what it did is told here, once.
     const last = state.lastResult;

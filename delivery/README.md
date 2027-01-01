@@ -62,7 +62,8 @@ the same releases until it can mark one as a pre-release.
 ## What a run does
 
 Every minute the subflow wakes; it checks when the interval has passed, or at
-once when it receives a message whose payload is `check` or `replace`.
+once when it receives a message whose payload is `check` or `replace`. Such a
+message does nothing while a deploy waits; the result says to send it again.
 
 1. When a deploy is waiting, it only looks what became of it (see
    [Confirmation and return](#confirmation-and-return)).
