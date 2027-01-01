@@ -662,6 +662,21 @@ test("a redirect to no address and an endless answer are errors", async (t) => {
   await assert.rejects(r.device.request(slow.url), /took too long|broke off/);
 });
 
+test("redirects do not prolong the time limit of a request", async (t) => {
+  const r = await rig(t);
+  const hops = await h.listen((req, res) => {
+    setTimeout(() => {
+      res.writeHead(302, { Location: "/again" });
+      res.end();
+    }, 300);
+  });
+  t.after(() => hops.close());
+  await assert.rejects(
+    r.device.request(hops.url, { limitSeconds: 0.5 }),
+    /took too long|broke off/,
+  );
+});
+
 test("no deploy starts while the watchdog puts the flows back", async (t) => {
   const r = await rig(t, { settings: { rollbackSeconds: 30 } });
   r.publish("1.0.0");

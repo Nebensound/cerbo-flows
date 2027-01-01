@@ -58,6 +58,10 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   // sent on to another origin: GitHub redirects an asset to storage that must
   // not see the token.
   function request(url, options = {}, redirects = 0) {
+    // One time limit for the request and all it is redirected to.
+    const endsAt =
+      options.endsAt ||
+      Date.now() + (options.limitSeconds || settings.requestSeconds) * 1000;
     return new Promise((resolve, reject) => {
       const target = new URL(url);
       const client = target.protocol === "http:" ? modules.http : modules.https;
@@ -109,7 +113,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
               resolve(
                 request(
                   next.href,
-                  { ...options, headers: nextHeaders },
+                  { ...options, headers: nextHeaders, endsAt },
                   redirects + 1,
                 ),
               );
@@ -128,7 +132,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
       // node stops, and the run would hold the state folder on.
       const limit = modules.timers.setTimeout(
         () => req.destroy(new Error(`${target.origin} took too long`)),
-        (options.limitSeconds || settings.requestSeconds) * 1000,
+        Math.max(0, endsAt - Date.now()),
       );
       req.on("close", () => modules.timers.clearTimeout(limit));
       req.on("timeout", () =>
