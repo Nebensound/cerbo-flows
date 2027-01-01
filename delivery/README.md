@@ -99,6 +99,7 @@ Every run sends a message with the outcome in `msg.payload`: `result`,
 | `blocked`           | The device lacks a module, a node type or a value.                     |
 | `refused`           | The release is not applied, now or later.                              |
 | `error`             | The run failed, for instance because GitHub does not accept the token. |
+| `rollback-failed`   | The flows before could not be put back; see below.                     |
 
 ### Only changed nodes restart
 
@@ -145,7 +146,12 @@ subflow starts a watchdog as a process of its own, which outlives the deploy.
   Node-RED down again and again therefore never confirm.
 - If no confirmation comes within the confirmation time, the watchdog refuses
   the version and deploys the saved flows again. It keeps trying for ten
-  minutes, since a Node-RED that keeps falling answers only for moments.
+  minutes, since a Node-RED that keeps falling answers only for moments. No
+  other release is deployed until it is done. When it does not succeed, the
+  result is `rollback-failed`, and the flows to return to stay in
+  `previous-flows.json` until the next deploy.
+- A deploy of which nothing runs never reached Node-RED. It is reported as an
+  error and tried again, also when somebody changed the flows meanwhile.
 - If Node-RED refuses the new flows, nothing changed, and the version is
   refused at once.
 

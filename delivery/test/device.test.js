@@ -401,6 +401,123 @@ test("a deploy that lost its watchdog is still confirmed", async (t) => {
   assert.equal((await r.device.check({ startedAt: 0 })).result, "confirmed");
 });
 
+test("a deploy that did not arrive is not confirmed when somebody else deploys", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  r.admin.state.drop = true;
+  await r.device.check({ startedAt: 0 });
+  const edited = h.flows("Before");
+  edited[3].name = "changed in the editor";
+  r.admin.state.flows = edited;
+  r.tick(61 * 1000);
+  const after = await r.device.check({ startedAt: 0 });
+  assert.equal(after.result, "error");
+  assert.match(after.message, /did not reach/);
+  assert.equal(r.state().current ?? null, null);
+  // What was delivered before stays what the device is held against.
+  const file = path.join(r.stateDir, "delivered-flows.json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), r.before);
+});
+
+test("a deploy that arrived is confirmed although somebody changed it since", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  const edited = h.flows();
+  edited[3].name = "changed in the editor";
+  r.admin.state.flows = edited;
+  r.tick(61 * 1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "confirmed");
+  assert.equal(
+    (await r.device.check({ force: true, startedAt: 0 })).result,
+    "changed-on-device",
+  );
+});
+
+test("an answer that takes until the watchdog's turn confirms nothing", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  r.tick(290 * 1000);
+  r.admin.state.beforeRead = () => r.tick(8 * 1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
+  assert.equal(r.state().pending.version, "1.0.0");
+
+  // The same when the watchdog has begun while the answer was under way, with a
+  // clock that says otherwise.
+  r.tick(-60 * 1000);
+  r.admin.state.beforeRead = () => {
+    const state = r.state();
+    state.pending.rollbackUntil = 1;
+    fs.writeFileSync(
+      path.join(r.stateDir, "state.json"),
+      JSON.stringify(state),
+    );
+  };
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
+  assert.equal(r.state().current ?? null, null);
+});
+
+test("no deploy starts while the watchdog puts the flows back", async (t) => {
+  const r = await rig(t, { settings: { rollbackSeconds: 30 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  r.admin.state.refuseWith = 503;
+  await h.waitFor(() => r.admin.state.deploys.length === 2);
+  r.publish("1.0.1");
+  const during = await r.device.check({ force: true, startedAt: 0 });
+  assert.equal(during.result, "waiting");
+  assert.match(during.message, /putting the flows before back/);
+  assert.equal(r.state().lastResult.result, "rolling-back");
+  const file = path.join(r.stateDir, "previous-flows.json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), r.before);
+
+  r.admin.state.refuseWith = null;
+  await h.waitFor(() => r.state().lastResult.result === "rolled-back");
+  const next = await r.device.check({ force: true, startedAt: 0 });
+  assert.deepEqual([next.result, next.version], ["applied", "1.0.1"]);
+});
+
+test("a watchdog that ended while it put the flows back blocks nothing for good", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  const state = r.state();
+  state.pending.rollbackUntil = state.pending.deadline;
+  fs.writeFileSync(path.join(r.stateDir, "state.json"), JSON.stringify(state));
+  r.tick(301 * 1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
+  r.tick(300 * 1000);
+  const after = await r.device.check({ startedAt: 0 });
+  assert.equal(after.result, "rollback-failed");
+  assert.match(after.message, /previous-flows\.json/);
+  assert.equal(r.state().pending, null);
+});
+
+test("a watchdog leaves a later attempt at the same version alone", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 1 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  const state = r.state();
+  state.pending.deadline += 10 * 60 * 1000;
+  fs.writeFileSync(path.join(r.stateDir, "state.json"), JSON.stringify(state));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 2000);
+  });
+  assert.equal(r.admin.state.deploys.length, 1);
+  assert.deepEqual(r.state().refused, {});
+  assert.equal(r.state().pending.version, "1.0.0");
+});
+
+test("the newest release is found on a later page of the list", async (t) => {
+  const r = await rig(t, { settings: { mode: "check" } });
+  for (let patch = 0; patch < 100; patch += 1)
+    r.github.state.releases.push({ tag: `other-v1.0.${patch}`, assets: {} });
+  r.publish("1.0.0");
+  const outcome = await r.device.check({ startedAt: 0 });
+  assert.deepEqual([outcome.result, outcome.version], ["available", "1.0.0"]);
+});
+
 test("a change on the device is reported and not undone", async (t) => {
   const r = await rig(t, { settings: { confirmSeconds: 300 } });
   const edited = r.before.map((n) =>

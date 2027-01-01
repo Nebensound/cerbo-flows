@@ -11,6 +11,7 @@ const COLORS = {
   blocked: "yellow",
   refused: "red",
   error: "red",
+  "rollback-failed": "red",
   "changed-on-device": "yellow",
 };
 
@@ -55,7 +56,11 @@ try {
       shape: "dot",
       text: `${outcome.result}${version}`,
     });
-    if (["refused", "error", "changed-on-device"].includes(outcome.result))
+    if (
+      ["refused", "error", "rollback-failed", "changed-on-device"].includes(
+        outcome.result,
+      )
+    )
       node.warn(outcome.message);
     node.send({ topic: "delivery", payload: outcome });
   }

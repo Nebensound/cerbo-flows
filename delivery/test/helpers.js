@@ -136,7 +136,10 @@ async function fakeGithub(repository) {
         })),
       }));
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify(listing));
+      const query = new URL(req.url, server.url).searchParams;
+      const size = Number(query.get("per_page"));
+      const start = (Number(query.get("page")) - 1) * size;
+      res.end(JSON.stringify(listing.slice(start, start + size)));
       return;
     }
     const match = /^\/assets\/([^/]+)\/(.+)$/.exec(req.url);
@@ -180,6 +183,7 @@ async function fakeAdmin(initialFlows, modules = []) {
       .digest("hex");
   const server = await listen(async (req, res) => {
     if (req.url === "/flows" && req.method === "GET") {
+      if (state.beforeRead) state.beforeRead();
       res.end(JSON.stringify({ flows: state.flows, rev: rev() }));
       if (state.afterRead) state.afterRead();
       return;

@@ -13,6 +13,16 @@ const MAX_REDIRECTS = 5;
 // How long after the deadline a deploy is left to the watchdog.
 const WATCHDOG_GRACE_MS = 2 * 60 * 1000;
 
+// How long before the deadline a deploy can last be confirmed here, so that the
+// confirmation is written before the watchdog reads the state.
+const CONFIRM_MARGIN_MS = 5 * 1000;
+
+// How long after its last attempt a watchdog that puts the flows back may still
+// wait for answers of Node-RED.
+const ROLLBACK_GRACE_MS = 5 * 60 * 1000;
+
+const RELEASES_PER_PAGE = 100;
+
 function createDevice(modules, settings, { watchdogSource } = {}) {
   const { fs, path, zlib, crypto, child_process: childProcess } = modules;
   // A function node runs in a context of its own without the globals of
@@ -171,9 +181,9 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     writeAtomic(stateFile, `${JSON.stringify(state, null, 2)}\n`);
   }
 
-  function readDelivered() {
+  function readDelivered(file = deliveredFile) {
     try {
-      return JSON.parse(fs.readFileSync(deliveredFile, "utf8"));
+      return JSON.parse(fs.readFileSync(file, "utf8"));
     } catch (error) {
       if (error.code === "ENOENT") return null;
       throw error;
@@ -415,6 +425,20 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     return state;
   }
 
+  // Whether a deploy reached Node-RED, from the flows that run now. Node-RED
+  // takes a deploy whole or not at all, so one that arrived left something of
+  // its changes, also when somebody changed the flows after it. One that did
+  // not left nothing, whatever somebody changed since.
+  function arrived(pending, running) {
+    if (running.rev === pending.previousRev) return false;
+    const before = readDelivered(previousFile);
+    // Confirming moves the file, so a run that was stopped there left it moved.
+    const next = readDelivered(`${deliveredFile}.pending`) || readDelivered();
+    if (!before || !next) return false;
+    const missing = new Set(core.differingNodes(running.flows, next));
+    return core.differingNodes(before, next).some((id) => !missing.has(id));
+  }
+
   // What became of a deploy that waits. The new flows are confirmed once this
   // flow has run among them for a while: an instance that came up with a
   // restart of Node-RED counts from that restart, so flows that bring Node-RED
@@ -427,25 +451,70 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
       version: pending.version,
       message: "a deploy is waiting for confirmation",
     };
+    if (pending.rollbackUntil) {
+      waiting.message = "the watchdog is putting the flows before back";
+      if (settings.now() < pending.rollbackUntil + ROLLBACK_GRACE_MS)
+        return waiting;
+      state.pending = null;
+      return finish(state, {
+        result: "rollback-failed",
+        version: pending.version,
+        message:
+          "the watchdog ended before it had put the flows before back; they are in previous-flows.json",
+      });
+    }
     // At the deadline the watchdog decides, and the two must not both. A deploy
     // that still waits well after it has lost its watchdog to a restart of the
     // device, and is judged here.
-    const late = settings.now() - pending.deadline;
-    if (late >= 0 && late < WATCHDOG_GRACE_MS) return waiting;
+    const watchdogDecides = () => {
+      const late = settings.now() - pending.deadline;
+      return late >= -CONFIRM_MARGIN_MS && late < WATCHDOG_GRACE_MS;
+    };
+    if (watchdogDecides()) return waiting;
     if (ranFor < settings.settleSeconds * 1000) return waiting;
     const running = await runningFlows();
-    if (running.rev === pending.previousRev) {
+    // The answer may have taken until the watchdog's turn or past it. From here
+    // to the end of the confirmation nothing waits any more.
+    const { pending: still } = loadState();
+    if (
+      watchdogDecides() ||
+      !still ||
+      still.deadline !== pending.deadline ||
+      still.rollbackUntil
+    )
+      return waiting;
+    if (!arrived(pending, running)) {
       state.pending = null;
       return finish(state, {
         result: "error",
         version: pending.version,
-        message: "the deploy did not reach Node-RED; the flows are as before",
+        message: "the deploy did not reach Node-RED; nothing of it runs",
       });
     }
     if (fs.existsSync(`${deliveredFile}.pending`))
       fs.renameSync(`${deliveredFile}.pending`, deliveredFile);
     settle(state, { ...pending, at: pending.requestedAt });
     return finish(state, { result: "confirmed", version: pending.version });
+  }
+
+  // Every release of the repository. Its units share the list, so the newest
+  // release of this one can stand on any page of it.
+  async function allReleases() {
+    const releases = [];
+    for (let page = 1; ; page += 1) {
+      const listing = expectGithub(
+        await github(
+          `${settings.apiUrl.replace(/\/$/, "")}/repos/${settings.repository}/releases?per_page=${RELEASES_PER_PAGE}&page=${page}`,
+          "application/vnd.github+json",
+        ),
+        "the list of releases",
+      );
+      const entries = JSON.parse(listing.body.toString("utf8"));
+      if (!Array.isArray(entries))
+        throw new Error("GitHub did not return a list of releases");
+      releases.push(...entries);
+      if (entries.length < RELEASES_PER_PAGE) return releases;
+    }
   }
 
   // One run: see what became of a deploy, then look for a newer release when
@@ -470,14 +539,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     let release = null;
     let step;
     try {
-      const listing = expectGithub(
-        await github(
-          `${settings.apiUrl.replace(/\/$/, "")}/repos/${settings.repository}/releases?per_page=100`,
-          "application/vnd.github+json",
-        ),
-        "the list of releases",
-      );
-      release = core.selectRelease(JSON.parse(listing.body.toString("utf8")), {
+      release = core.selectRelease(await allReleases(), {
         unit: settings.unit,
         channel: settings.channel,
         current,

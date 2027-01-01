@@ -80,25 +80,59 @@ function flows(method, body) {
   });
 }
 
+// What it replaces is kept once: a later attempt may find the flows before
+// already back, when only the answer to the attempt before got lost.
+let kept = false;
+
 async function putBack() {
   const replaced = JSON.parse(await flows("GET")).flows;
-  fs.writeFileSync(replacedFile, `${JSON.stringify(replaced)}\n`, {
-    mode: 0o600,
-  });
+  if (!kept) {
+    fs.writeFileSync(replacedFile, `${JSON.stringify(replaced)}\n`, {
+      mode: 0o600,
+    });
+    kept = true;
+  }
   const previous = JSON.parse(fs.readFileSync(previousFile, "utf8"));
   await flows("POST", JSON.stringify({ flows: previous }));
 }
 
-async function main() {
-  await pause(Math.max(0, deadline - Date.now()));
+// The state while the deploy this watchdog guards still waits, or null. The
+// deadline tells it from a later attempt at the same version.
+function stateOfMine() {
   const state = loadState();
-  if (!state.pending || state.pending.version !== version) return;
+  const { pending } = state;
+  return pending && pending.version === version && pending.deadline === deadline
+    ? state
+    : null;
+}
 
-  const reason = "the new flows did not confirm in time";
-  state.refused = { ...(state.refused || {}), [version]: reason };
+// Ends the deploy with what became of it, which lets the next one start.
+function finish(result, message) {
+  const state = stateOfMine();
+  if (!state) return;
   state.pending = null;
   state.lastResult = {
-    result: "rolled-back",
+    result,
+    version,
+    message,
+    at: new Date().toISOString(),
+  };
+  saveState(state);
+}
+
+async function main() {
+  await pause(Math.max(0, deadline - Date.now()));
+  const state = stateOfMine();
+  if (!state) return;
+
+  // The deploy stays pending until the flows before are back: no other one may
+  // start meanwhile, and none may write over the flows to return to.
+  const reason = "the new flows did not confirm in time";
+  const giveUp = Date.now() + Number(trySeconds) * 1000;
+  state.refused = { ...(state.refused || {}), [version]: reason };
+  state.pending.rollbackUntil = giveUp;
+  state.lastResult = {
+    result: "rolling-back",
     version,
     message: `${reason}; returning to the flows before`,
     at: new Date().toISOString(),
@@ -107,27 +141,23 @@ async function main() {
 
   // Flows that bring Node-RED down leave its Admin API only moments to answer,
   // so this keeps trying for a while.
-  const giveUp = Date.now() + Number(trySeconds) * 1000;
   for (;;) {
     try {
       await putBack();
-      return;
     } catch (error) {
       if (Date.now() + RETRY_MS < giveUp) {
         await pause(RETRY_MS);
         continue;
       }
-      const failed = loadState();
-      failed.lastResult = {
-        result: "rollback-failed",
-        version,
-        message: `the flows before could not be put back: ${error.message}`,
-        at: new Date().toISOString(),
-      };
-      saveState(failed);
+      finish(
+        "rollback-failed",
+        `the flows before could not be put back: ${error.message}`,
+      );
       process.exitCode = 1;
       return;
     }
+    finish("rolled-back", `${reason}; the flows before run again`);
+    return;
   }
 }
 
