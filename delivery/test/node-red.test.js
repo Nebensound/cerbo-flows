@@ -42,7 +42,7 @@ function quickSubflow() {
     if (node.type !== "function") return node;
     let { func } = node;
     func = swap(func, "settleSeconds: 60", "settleSeconds: 4");
-    func = swap(func, "settings.confirmSeconds < 180", "false");
+    func = swap(func, "settings.confirmSeconds < 240", "false");
     func = swap(func, "rollbackSeconds: 600", "rollbackSeconds: 40");
     return { ...node, func };
   });

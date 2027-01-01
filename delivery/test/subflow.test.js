@@ -109,19 +109,19 @@ test("the function node checks and reports through Node-RED", async (t) => {
     path.join(stateDir, "config.json"),
     JSON.stringify({ publicKeys: [key.publicKey] }),
   );
-  const node = functionNode({
+  const properties = {
     REPOSITORY: "example/installation",
     UNIT: "cerbo",
     STATE_DIR: stateDir,
     API_URL: github.server.url,
     ADMIN_URL: admin.server.url,
-  });
+  };
+  const node = functionNode(properties);
 
   assert.equal(await node.run({ payload: "tick" }), null);
   assert.equal(node.events.sent[0].payload.result, "available");
   assert.equal(node.events.sent[0].payload.version, "2.0.0");
   assert.equal(node.events.status[0].fill, "blue");
-  assert.equal(node.context.get("busySince"), 0);
 
   // Within the interval only a forced check runs.
   await node.run({ payload: "tick" });
@@ -129,15 +129,17 @@ test("the function node checks and reports through Node-RED", async (t) => {
   await node.run({ payload: "check" });
   assert.equal(node.events.sent.length, 2);
 
-  // A run while another one is busy does nothing.
-  node.context.set("busySince", Date.now());
-  await node.run({ payload: "check" });
-  assert.equal(node.events.sent.length, 2);
-
-  // However long that one takes.
-  node.context.set("busySince", Date.now() - 11 * 60 * 1000);
-  await node.run({ payload: "check" });
-  assert.equal(node.events.sent.length, 2);
+  // A run does nothing while another one holds the state folder, also one of
+  // another instance of the subflow.
+  const other = functionNode(properties);
+  await Promise.all([
+    node.run({ payload: "check" }),
+    other.run({ payload: "check" }),
+  ]);
+  assert.equal(node.events.sent.length, 3);
+  assert.equal(other.events.sent.length, 0);
+  await other.run({ payload: "check" });
+  assert.equal(other.events.sent.length, 1);
 });
 
 test("the function node reports refusals and settings it cannot read", async () => {

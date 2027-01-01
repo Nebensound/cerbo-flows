@@ -144,8 +144,7 @@ function subflow() {
       outputs: 1,
       timeout: 0,
       noerr: 0,
-      initialize:
-        'context.set("startedAt", Date.now());\ncontext.set("busySince", 0);\n',
+      initialize: 'context.set("startedAt", Date.now());\n',
       finalize: "",
       libs: [
         { var: "modHttp", module: "http" },

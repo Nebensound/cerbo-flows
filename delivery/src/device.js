@@ -23,6 +23,20 @@ const ROLLBACK_GRACE_MS = 5 * 60 * 1000;
 
 const RELEASES_PER_PAGE = 100;
 
+// Takes the state folder for one run: two runs at once, also of two instances
+// of the subflow, would write over each other's state. Returns what gives it
+// back, or null while another run holds it. The mark sits on an object all
+// function nodes of this Node-RED share, so it ends with the process.
+function claim(http, stateDir) {
+  const key = Symbol.for("nebensound.cerbo-delivery.busy");
+  const shared = http.Server;
+  if (!shared[key]) shared[key] = new Set();
+  const busy = shared[key];
+  if (busy.has(stateDir)) return null;
+  busy.add(stateDir);
+  return () => busy.delete(stateDir);
+}
+
 function createDevice(modules, settings, { watchdogSource } = {}) {
   const { fs, path, zlib, crypto, child_process: childProcess } = modules;
   // A function node runs in a context of its own without the globals of
@@ -404,8 +418,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         message: `Node-RED gave no answer to the deploy (${error.message}); waiting for what became of it`,
       };
     }
-    if (response.status >= 200 && response.status <= 299)
-      writeAtomic(takenFile, `${JSON.stringify({ deadline })}\n`);
+    if (response.status >= 200 && response.status <= 299) noteTaken(deadline);
     if (response.status < 400 || response.status > 499) {
       return {
         result: "applied",
@@ -445,6 +458,17 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     return state;
   }
 
+  // When Node-RED took the deploy, or 0 while nobody saw that it did.
+  function takenAt(pending) {
+    const taken = readDelivered(takenFile);
+    return taken && taken.deadline === pending.deadline ? taken.at : 0;
+  }
+
+  function noteTaken(deadline) {
+    const note = { deadline, at: settings.now() };
+    writeAtomic(takenFile, `${JSON.stringify(note)}\n`);
+  }
+
   // Whether a deploy reached Node-RED, from the flows that run now. Node-RED
   // takes a deploy whole or not at all, so one that arrived left something of
   // its changes, also when somebody changed the flows after it. One that did
@@ -452,8 +476,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   // lived to see Node-RED take the deploy, that counts before the comparison.
   function arrived(pending, running) {
     if (running.rev === pending.previousRev) return false;
-    const taken = readDelivered(takenFile);
-    if (taken && taken.deadline === pending.deadline) return true;
+    if (takenAt(pending)) return true;
     const before = readDelivered(previousFile);
     // Confirming moves the file, so a run that was stopped there left it moved.
     const next = readDelivered(`${deliveredFile}.pending`) || readDelivered();
@@ -468,7 +491,10 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   // down again and again never confirm.
   async function confirm(state, startedAt) {
     const { pending } = state;
-    const ranFor = settings.now() - Math.max(pending.requestedAt, startedAt);
+    // The time Node-RED took to deploy is none the new flows ran.
+    const ranFor =
+      settings.now() -
+      Math.max(pending.requestedAt, startedAt, takenAt(pending));
     const waiting = {
       result: "waiting",
       version: pending.version,
@@ -514,6 +540,11 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         version: pending.version,
         message: "the deploy did not reach Node-RED; nothing of it runs",
       });
+    }
+    // Nobody saw Node-RED take it: the time the new flows run counts from now.
+    if (!takenAt(pending)) {
+      noteTaken(pending.deadline);
+      return waiting;
     }
     if (fs.existsSync(`${deliveredFile}.pending`))
       fs.renameSync(`${deliveredFile}.pending`, deliveredFile);
@@ -801,10 +832,10 @@ function readSettings(get, now, readConfigOf) {
   if (settings.channel !== "stable" && settings.channel !== "test") {
     throw new Error('CHANNEL must be "stable" or "test"');
   }
-  // A run comes every minute and the first one 20 seconds after a start, so a
-  // shorter time would undo flows that are well.
-  if (settings.confirmSeconds < 180)
-    throw new Error("CONFIRM_SECONDS must be 180 or more");
+  // A run comes every minute, and it can take three of them to see that the new
+  // flows ran for one, so a shorter time would undo flows that are well.
+  if (settings.confirmSeconds < 240)
+    throw new Error("CONFIRM_SECONDS must be 240 or more");
   if (
     settings.values === null ||
     typeof settings.values !== "object" ||
@@ -816,4 +847,4 @@ function readSettings(get, now, readConfigOf) {
   return settings;
 }
 
-module.exports = { createDevice, readSettings, readConfig };
+module.exports = { claim, createDevice, readSettings, readConfig };

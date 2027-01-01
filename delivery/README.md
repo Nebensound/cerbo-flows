@@ -179,7 +179,7 @@ the values of the device, so only the user of Node-RED can read them.
 | `CHANNEL`          | `stable`                       | `stable` or `test`.                                                                    |
 | `MODE`             | `check`                        | `check` verifies and reports only; `apply` deploys.                                    |
 | `INTERVAL_MINUTES` | `60`                           | How often it looks for a release.                                                      |
-| `CONFIRM_SECONDS`  | `300`                          | How long new flows have to confirm before the watchdog returns; 180 or more.           |
+| `CONFIRM_SECONDS`  | `300`                          | How long new flows have to confirm before the watchdog returns; 240 or more.           |
 | `HOLD_URL`         | none                           | An address that says whether the installation is busy.                                 |
 | `HOLD_FIELD`       | `running`                      | The field of its answer that is `true` while nothing may be deployed.                  |
 | `PUBLIC_KEYS`      | from `config.json`             | The trusted Ed25519 keys, base64 of the 32 raw bytes, separated by commas.             |

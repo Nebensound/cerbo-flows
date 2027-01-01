@@ -210,6 +210,10 @@ test("a deploy the new flows confirm becomes the running version", async (t) => 
   const state = r.state();
   state.pending.deadline = real + 10 * 60 * 1000;
   fs.writeFileSync(path.join(r.stateDir, "state.json"), JSON.stringify(state));
+  fs.writeFileSync(
+    path.join(r.stateDir, "deploy-taken.json"),
+    JSON.stringify({ deadline: state.pending.deadline, at: real }),
+  );
   assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
   r.tick(61 * 1000);
   // An instance that came up a moment ago, after a restart, waits as well.
@@ -372,7 +376,7 @@ test("settings come from the properties, then from config.json", () => {
   assert.throws(read({ CHANNEL: "beta" }), /CHANNEL/);
   assert.throws(read({ PUBLIC_KEYS: "" }), /public key/);
   assert.throws(read({ INTERVAL_MINUTES: "0" }), /positive/);
-  assert.throws(read({ CONFIRM_SECONDS: "60" }), /180/);
+  assert.throws(read({ CONFIRM_SECONDS: "180" }), /240/);
   assert.throws(
     () =>
       readSettings(
@@ -488,6 +492,66 @@ test("an answer that takes until the watchdog's turn confirms nothing", async (t
   };
   assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
   assert.equal(r.state().current ?? null, null);
+});
+
+test("the time a deploy took does not count as time the new flows ran", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  r.admin.state.beforeDeploy = () => r.tick(55 * 1000);
+  await r.device.check({ startedAt: 0 });
+  r.tick(6 * 1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
+  r.tick(55 * 1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "confirmed");
+});
+
+test("a deploy nobody saw taken counts from the first sight of it", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  fs.rmSync(path.join(r.stateDir, "deploy-taken.json"));
+  r.tick(61 * 1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
+  r.tick(59 * 1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
+  r.tick(1000);
+  assert.equal((await r.device.check({ startedAt: 0 })).result, "confirmed");
+});
+
+test("what somebody deploys while the watchdog returns is kept", async (t) => {
+  const r = await rig(t, { settings: { rollbackSeconds: 30 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  const edited = h.flows("Edited meanwhile");
+  r.admin.state.afterRead = () => {
+    r.admin.state.afterRead = null;
+    r.admin.state.flows = edited;
+  };
+  await h.waitFor(() => r.state().lastResult.result === "rolled-back");
+  assert.deepEqual(r.admin.state.flows, r.before);
+  const file = path.join(r.stateDir, "replaced-flows.json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), edited);
+});
+
+test("a watchdog whose deploy was given up touches nothing", async (t) => {
+  const r = await rig(t, { settings: { rollbackSeconds: 30 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  r.admin.state.afterRead = () => {
+    const state = r.state();
+    state.pending = null;
+    fs.writeFileSync(
+      path.join(r.stateDir, "state.json"),
+      JSON.stringify(state),
+    );
+    r.admin.state.seen = true;
+  };
+  await h.waitFor(() => r.admin.state.seen);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 500);
+  });
+  assert.equal(r.admin.state.deploys.length, 1);
+  assert.ok(!fs.existsSync(path.join(r.stateDir, "replaced-flows.json")));
 });
 
 test("keys that do not read keep a deploy from being confirmed", async (t) => {

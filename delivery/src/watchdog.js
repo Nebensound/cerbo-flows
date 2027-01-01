@@ -22,6 +22,10 @@ const previousFile = path.join(stateDir, "previous-flows.json");
 const replacedFile = path.join(stateDir, "replaced-flows.json");
 const RETRY_MS = 5000;
 
+// How long one request may take in all. Two of them stay below the time the
+// delivery flow leaves a watchdog after its last attempt.
+const REQUEST_MS = 2 * 60 * 1000;
+
 function loadState() {
   return JSON.parse(fs.readFileSync(stateFile, "utf8"));
 }
@@ -61,12 +65,12 @@ function flows(method, body) {
         method,
         headers,
         rejectUnauthorized: process.env.DELIVERY_ADMIN_INSECURE !== "1",
-        timeout: 120000,
       },
       (res) => {
         const chunks = [];
         res.on("data", (chunk) => chunks.push(chunk));
         res.on("error", reject);
+        res.on("aborted", () => reject(new Error("the answer broke off")));
         res.on("end", () => {
           if (res.statusCode >= 200 && res.statusCode <= 299)
             resolve(Buffer.concat(chunks).toString("utf8"));
@@ -74,26 +78,32 @@ function flows(method, body) {
         });
       },
     );
-    req.on("timeout", () => req.destroy(new Error("timeout")));
+    const limit = setTimeout(
+      () => req.destroy(new Error("timeout")),
+      REQUEST_MS,
+    );
+    req.on("close", () => clearTimeout(limit));
     req.on("error", reject);
     req.end(body);
   });
 }
 
-// What it replaces is kept once: a later attempt may find the flows before
-// already back, when only the answer to the attempt before got lost.
-let kept = false;
-
+// One attempt to put the flows before back. Returns false when this deploy is
+// no longer the watchdog's. The revision makes Node-RED refuse the attempt when
+// somebody deployed since the flows were read, so that what they changed is
+// read and kept by the next one.
 async function putBack() {
-  const replaced = JSON.parse(await flows("GET")).flows;
-  if (!kept) {
-    fs.writeFileSync(replacedFile, `${JSON.stringify(replaced)}\n`, {
-      mode: 0o600,
-    });
-    kept = true;
-  }
+  const running = JSON.parse(await flows("GET"));
+  if (!stateOfMine()) return false;
   const previous = JSON.parse(fs.readFileSync(previousFile, "utf8"));
-  await flows("POST", JSON.stringify({ flows: previous }));
+  // Already back: the answer to an attempt before got lost. What that one
+  // replaced stays kept.
+  if (JSON.stringify(running.flows) === JSON.stringify(previous)) return true;
+  fs.writeFileSync(replacedFile, `${JSON.stringify(running.flows)}\n`, {
+    mode: 0o600,
+  });
+  await flows("POST", JSON.stringify({ flows: previous, rev: running.rev }));
+  return true;
 }
 
 // The state while the deploy this watchdog guards still waits, or null. The
@@ -143,7 +153,7 @@ async function main() {
   // so this keeps trying for a while.
   for (;;) {
     try {
-      await putBack();
+      if (!(await putBack())) return;
     } catch (error) {
       if (Date.now() + RETRY_MS < giveUp) {
         await pause(RETRY_MS);

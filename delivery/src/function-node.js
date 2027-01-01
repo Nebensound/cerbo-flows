@@ -16,11 +16,9 @@ const COLORS = {
   "changed-on-device": "yellow",
 };
 
-// Two runs at once would write over each other's state, so the mark holds until
-// the run ends; every request in it has a time limit. The start of this node
-// clears a mark a restart left behind.
-if (context.get("busySince")) return null;
-context.set("busySince", Date.now());
+// Every request of a run has a time limit, so each run ends and gives the state
+// folder back.
+let release = null;
 try {
   // Settings that do not read stop the run before anything else, a
   // confirmation included: a deploy that left the device unable to fetch is
@@ -30,6 +28,8 @@ try {
     () => Date.now(),
     (stateDir) => device.readConfig(modFs, modPath, stateDir),
   );
+  release = device.claim(modHttp, settings.stateDir);
+  if (!release) return null;
   const run = device.createDevice(
     {
       http: modHttp,
@@ -72,6 +72,6 @@ try {
   node.status({ fill: "red", shape: "ring", text: error.message.slice(0, 60) });
   node.error(error, msg);
 } finally {
-  context.set("busySince", 0);
+  if (release) release();
 }
 return null;

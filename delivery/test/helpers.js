@@ -184,13 +184,15 @@ async function fakeAdmin(initialFlows, modules = []) {
   const server = await listen(async (req, res) => {
     if (req.url === "/flows" && req.method === "GET") {
       if (state.beforeRead) state.beforeRead();
-      res.end(JSON.stringify({ flows: state.flows, rev: rev() }));
+      const answer = JSON.stringify({ flows: state.flows, rev: rev() });
       if (state.afterRead) state.afterRead();
+      res.end(answer);
       return;
     }
     if (req.url === "/flows" && req.method === "POST") {
       const body = JSON.parse((await readBody(req)).toString("utf8"));
       state.deploys.push({ body, headers: req.headers });
+      if (state.beforeDeploy) state.beforeDeploy();
       if (state.drop) {
         req.socket.destroy();
         return;
