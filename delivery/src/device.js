@@ -481,7 +481,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   // returns show that they run. An instance that came up with a restart of
   // Node-RED counts from that restart, so flows that bring Node-RED down again
   // and again never confirm.
-  async function confirm(state, startedAt, deployId) {
+  async function confirm(state, { startedAt, deployId, isRunning }) {
     const { pending } = state;
     const ranFor = settings.now() - Math.max(pending.requestedAt, startedAt);
     const waiting = {
@@ -512,11 +512,14 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     if (watchdogDecides()) return waiting;
     if (ranFor < settings.settleSeconds * 1000) return waiting;
     const running = await runningFlows();
-    // The answer may have taken until the watchdog's turn or past it. From here
-    // to the end of the confirmation nothing waits any more.
+    // The answer may have taken until the watchdog's turn or past it, or this
+    // instance was stopped meanwhile and the one after it has to run for a
+    // while itself. From here to the end of the confirmation nothing waits any
+    // more.
     const { pending: still } = loadState();
     if (
       watchdogDecides() ||
+      !isRunning() ||
       !still ||
       still.id !== pending.id ||
       still.rollbackUntil
@@ -579,13 +582,15 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     replace = false,
     startedAt,
     deployId,
+    isRunning = () => true,
   }) {
     // Keys that do not read stop a confirmation as well: a deploy that left the
     // device unable to verify a package is undone by the watchdog.
     core.parsePublicKeys(settings.publicKeys, crypto);
     const state = loadState();
     state.refused = state.refused || {};
-    if (state.pending) return confirm(state, startedAt, deployId);
+    if (state.pending)
+      return confirm(state, { startedAt, deployId, isRunning });
 
     // The watchdog has no output of its own, so what it did is told here, once.
     const last = state.lastResult;

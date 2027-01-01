@@ -553,6 +553,22 @@ test("flows put in the place of a deploy are not confirmed by its instance", asy
   assert.equal(r.state().current ?? null, null);
 });
 
+test("an instance that was stopped while it asked confirms nothing", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  r.tick(61 * 1000);
+  let running = true;
+  const isRunning = () => running;
+  // The editor deploys everything again, the same flows with the same name.
+  r.admin.state.beforeRead = () => {
+    running = false;
+  };
+  const stopped = await r.device.check({ startedAt: 0, isRunning });
+  assert.equal(stopped.result, "waiting");
+  assert.equal(r.state().pending.version, "1.0.0");
+});
+
 test("an answer to the deploy that never ends leaves time to confirm", async (t) => {
   const r = await rig(t, {
     settings: { confirmSeconds: 300, adminRequestSeconds: 0.5 },

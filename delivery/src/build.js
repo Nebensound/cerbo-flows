@@ -151,7 +151,8 @@ function subflow() {
       timeout: 0,
       noerr: 0,
       initialize: 'context.set("startedAt", Date.now());\n',
-      finalize: "",
+      // A run may outlast its node; this tells it that the node has stopped.
+      finalize: 'context.set("startedAt", 0);\n',
       libs: [
         { var: "modHttp", module: "http" },
         { var: "modHttps", module: "https" },

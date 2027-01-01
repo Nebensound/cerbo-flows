@@ -46,10 +46,12 @@ try {
     settings,
     { watchdogSource: WATCHDOG_SOURCE },
   );
+  const startedAt = context.get("startedAt");
   const outcome = await run.check({
     force: msg.payload === "check",
     replace: msg.payload === "replace",
-    startedAt: context.get("startedAt"),
+    startedAt,
+    isRunning: () => context.get("startedAt") === startedAt,
     deployId: env.get("DEPLOY_ID"),
   });
   if (outcome) {
