@@ -99,6 +99,7 @@ Every run sends a message with the outcome in `msg.payload`: `result`,
 | `blocked`           | The device lacks a module, a node type or a value.                     |
 | `refused`           | The release is not applied, now or later.                              |
 | `error`             | The run failed, for instance because GitHub does not accept the token. |
+| `rolled-back`       | The new flows did not confirm; the flows before run again.             |
 | `rollback-failed`   | The flows before could not be put back; see below.                     |
 
 ### Only changed nodes restart
@@ -165,29 +166,31 @@ the values of the device, so only the user of Node-RED can read them.
 | `delivered-flows.json` | The flows of the version that runs, to see changes made on the device.          |
 | `previous-flows.json`  | The flows that ran before the last deploy.                                      |
 | `replaced-flows.json`  | The flows the watchdog replaced when it last returned.                          |
+| `deploy-taken.json`    | The last deploy Node-RED took while this subflow still ran.                     |
 | `watchdog.js`          | The watchdog, written before every deploy.                                      |
 | `config.json`          | What the device alone holds; written when the device is enrolled.               |
 
 ## Properties
 
-| Property           | Default                                 | Meaning                                                                                |
-| ------------------ | --------------------------------------- | -------------------------------------------------------------------------------------- |
-| `REPOSITORY`       | none                                    | The repository of the installation, `owner/name`.                                      |
-| `UNIT`             | none                                    | The unit whose releases the device takes.                                              |
-| `CHANNEL`          | `stable`                                | `stable` or `test`.                                                                    |
-| `MODE`             | `check`                                 | `check` verifies and reports only; `apply` deploys.                                    |
-| `INTERVAL_MINUTES` | `60`                                    | How often it looks for a release.                                                      |
-| `CONFIRM_SECONDS`  | `300`                                   | How long new flows have to confirm before the watchdog returns; 180 or more.           |
-| `HOLD_URL`         | none                                    | An address that says whether the installation is busy.                                 |
-| `HOLD_FIELD`       | `running`                               | The field of its answer that is `true` while nothing may be deployed.                  |
-| `PUBLIC_KEYS`      | from `config.json`                      | The trusted Ed25519 keys, base64 of the 32 raw bytes, separated by commas.             |
-| `GITHUB_TOKEN`     | from `config.json`                      | The token that reads the repository.                                                   |
-| `ADMIN_URL`        | `https://localhost:1881`                | The Admin API of Node-RED on the device.                                               |
-| `ADMIN_TOKEN`      | from `config.json`                      | A bearer token for the Admin API, when it asks for one.                                |
-| `ADMIN_VERIFY_TLS` | `false`                                 | Whether the certificate of the Admin API is verified; the device's own is self-signed. |
-| `STATE_DIR`        | `/data/home/nodered/.node-red/delivery` | The state folder.                                                                      |
-| `API_URL`          | `https://api.github.com`                | The GitHub API.                                                                        |
-| `NODE_BINARY`      | `node`                                  | The program that runs the watchdog.                                                    |
+| Property           | Default                        | Meaning                                                                                |
+| ------------------ | ------------------------------ | -------------------------------------------------------------------------------------- |
+| `REPOSITORY`       | none                           | The repository of the installation, `owner/name`.                                      |
+| `UNIT`             | none                           | The unit whose releases the device takes.                                              |
+| `CHANNEL`          | `stable`                       | `stable` or `test`.                                                                    |
+| `MODE`             | `check`                        | `check` verifies and reports only; `apply` deploys.                                    |
+| `INTERVAL_MINUTES` | `60`                           | How often it looks for a release.                                                      |
+| `CONFIRM_SECONDS`  | `300`                          | How long new flows have to confirm before the watchdog returns; 180 or more.           |
+| `HOLD_URL`         | none                           | An address that says whether the installation is busy.                                 |
+| `HOLD_FIELD`       | `running`                      | The field of its answer that is `true` while nothing may be deployed.                  |
+| `PUBLIC_KEYS`      | from `config.json`             | The trusted Ed25519 keys, base64 of the 32 raw bytes, separated by commas.             |
+| `GITHUB_TOKEN`     | from `config.json`             | The token that reads the repository.                                                   |
+| `ADMIN_URL`        | `https://localhost:1881`       | The Admin API of Node-RED on the device.                                               |
+| `ADMIN_TOKEN`      | from `config.json`             | A bearer token for the Admin API, when it asks for one.                                |
+| `ADMIN_VERIFY_TLS` | `false`                        | Whether the certificate of the Admin API is verified; the device's own is self-signed. |
+| `USER_DIR`         | `/data/home/nodered/.node-red` | The user folder of Node-RED, where the installed modules lie.                          |
+| `STATE_DIR`        | `delivery` in `USER_DIR`       | The state folder.                                                                      |
+| `API_URL`          | `https://api.github.com`       | The GitHub API.                                                                        |
+| `NODE_BINARY`      | `node`                         | The program that runs the watchdog.                                                    |
 
 The mode starts at `check`, so that a device can show what it would take
 before it takes anything.

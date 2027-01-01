@@ -51,12 +51,14 @@ async function rig(t, overrides = {}) {
     adminUrl: admin.server.url,
     adminToken: "",
     adminInsecure: true,
+    userDir: path.dirname(stateDir),
     stateDir,
     nodeBinary: process.execPath,
     intervalMinutes: 60,
     confirmSeconds: 0.5,
     rollbackSeconds: 1,
     settleSeconds: 60,
+    requestSeconds: 300,
     holdUrl: "",
     holdField: "running",
     values: {},
@@ -94,7 +96,18 @@ async function rig(t, overrides = {}) {
   const tick = (ms) => {
     clock += ms;
   };
-  return { device, github, admin, before, stateDir, publish, state, tick, key };
+  return {
+    device,
+    settings,
+    github,
+    admin,
+    before,
+    stateDir,
+    publish,
+    state,
+    tick,
+    key,
+  };
 }
 
 test("in mode check a verified release is reported and not applied", async (t) => {
@@ -241,7 +254,11 @@ test("flows that do not confirm are replaced by the ones before", async (t) => {
   const state = r.state();
   assert.equal(state.pending, null);
   assert.match(state.refused["1.0.0"], /did not confirm/);
-  // The flows before run again and pass the refused version over.
+  // The flows before run again, tell it once, whatever the interval says, and
+  // pass the refused version over.
+  const told = await r.device.check({ startedAt: Date.now() });
+  assert.deepEqual([told.result, told.version], ["rolled-back", "1.0.0"]);
+  assert.equal(await r.device.check({ startedAt: Date.now() }), null);
   r.tick(61 * 60 * 1000);
   assert.equal(
     (await r.device.check({ startedAt: Date.now() })).result,
@@ -331,6 +348,20 @@ test("settings come from the properties, then from config.json", () => {
   assert.equal(settings.channel, "stable");
   assert.equal(settings.adminInsecure, true);
   assert.equal(settings.intervalMinutes, 60);
+
+  // The state folder lies in the user folder unless it is named.
+  const folders = (extra) => {
+    const named = { REPOSITORY: "a/b", UNIT: "cerbo", PUBLIC_KEYS: "k" };
+    const { userDir, stateDir } = readSettings(
+      (n) => ({ ...named, ...extra })[n],
+      Date.now,
+    );
+    return [userDir, stateDir];
+  };
+  const usual = "/data/home/nodered/.node-red";
+  assert.deepEqual(folders({}), [usual, `${usual}/delivery`]);
+  assert.deepEqual(folders({ USER_DIR: "/u" }), ["/u", "/u/delivery"]);
+  assert.deepEqual(folders({ STATE_DIR: "/s" }), [usual, "/s"]);
 
   const base = { ...props, PUBLIC_KEYS: "k" };
   const read = (extra) => () =>
@@ -424,7 +455,8 @@ test("a deploy that arrived is confirmed although somebody changed it since", as
   r.publish("1.0.0");
   await r.device.check({ startedAt: 0 });
   const edited = h.flows();
-  edited[3].name = "changed in the editor";
+  // The one node the release changes: nothing of it stands as it was sent.
+  edited[0].label = "renamed in the editor";
   r.admin.state.flows = edited;
   r.tick(61 * 1000);
   assert.equal((await r.device.check({ startedAt: 0 })).result, "confirmed");
@@ -458,6 +490,35 @@ test("an answer that takes until the watchdog's turn confirms nothing", async (t
   assert.equal(r.state().current ?? null, null);
 });
 
+test("keys that do not read keep a deploy from being confirmed", async (t) => {
+  const r = await rig(t, { settings: { confirmSeconds: 300 } });
+  r.publish("1.0.0");
+  await r.device.check({ startedAt: 0 });
+  r.tick(61 * 1000);
+  const broken = createDevice(
+    modules,
+    { ...r.settings, publicKeys: "garbage" },
+    { watchdogSource },
+  );
+  await assert.rejects(broken.check({ startedAt: 0 }));
+  assert.equal(r.state().pending.version, "1.0.0");
+});
+
+test("a redirect to no address and an endless answer are errors", async (t) => {
+  const r = await rig(t, { settings: { requestSeconds: 0.3 } });
+  r.github.state.answer = { status: 302, headers: { Location: "http://[" } };
+  const redirected = await r.device.check({ force: true, startedAt: 0 });
+  assert.equal(redirected.result, "error");
+  assert.match(redirected.message, /no valid address/);
+
+  const slow = await h.listen((req, res) => {
+    const drip = setInterval(() => res.write(" "), 50);
+    res.on("close", () => clearInterval(drip));
+  });
+  t.after(() => slow.close());
+  await assert.rejects(r.device.request(slow.url), /took too long|broke off/);
+});
+
 test("no deploy starts while the watchdog puts the flows back", async (t) => {
   const r = await rig(t, { settings: { rollbackSeconds: 30 } });
   r.publish("1.0.0");
@@ -474,7 +535,10 @@ test("no deploy starts while the watchdog puts the flows back", async (t) => {
 
   r.admin.state.refuseWith = null;
   await h.waitFor(() => r.state().lastResult.result === "rolled-back");
-  const next = await r.device.check({ force: true, startedAt: 0 });
+  const told = await r.device.check({ force: true, startedAt: 0 });
+  assert.equal(told.result, "rolled-back");
+  // The check that was asked for follows by itself.
+  const next = await r.device.check({ startedAt: 0 });
   assert.deepEqual([next.result, next.version], ["applied", "1.0.1"]);
 });
 

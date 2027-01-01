@@ -229,6 +229,25 @@ function isFlowFile(path) {
   return name === "flows.json" || /^flows_.+\.json$/.test(name);
 }
 
+// Whether an instance of the delivery subflow runs in these flows: one that is
+// enabled, on an enabled tab or in a subflow that is itself used that way.
+function runsDelivery(flows) {
+  const byId = new Map(flows.map((node) => [node.id, node]));
+  const seen = new Set();
+  const used = (subflow) => {
+    if (seen.has(subflow)) return false;
+    seen.add(subflow);
+    return flows.some((node) => {
+      if (node.type !== `subflow:${subflow}` || node.d) return false;
+      const holder = byId.get(node.z);
+      if (!holder) return false;
+      if (holder.type === "tab") return !holder.disabled;
+      return holder.type === "subflow" && used(holder.id);
+    });
+  };
+  return used(DELIVERY_SUBFLOW_ID);
+}
+
 // The flows of a package: its flow files, one after the other in the order of
 // the archive. They must hold nodes with unique identifiers and use the
 // delivery subflow, so that the device can still fetch the release after this
@@ -272,10 +291,7 @@ function readFlows(files) {
       flows.push(node);
     }
   }
-  const delivered = flows.some(
-    (node) => node.type === `subflow:${DELIVERY_SUBFLOW_ID}` && !node.d,
-  );
-  if (!delivered) {
+  if (!runsDelivery(flows)) {
     throw new Error(
       "the flows do not use the delivery subflow; the device could not fetch the next release",
     );

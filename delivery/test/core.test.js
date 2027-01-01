@@ -231,6 +231,15 @@ test("the flows must be whole and keep the delivery subflow", () => {
   const disabled = flows().map((n) =>
     n.id === "inst1" ? { ...n, d: true } : n,
   );
+  const offTab = flows().map((n) =>
+    n.id === "tab1" ? { ...n, disabled: true } : n,
+  );
+  // In a subflow of its own, it runs only where that one is used.
+  const nested = [
+    ...flows().map((n) => (n.id === "inst1" ? { ...n, z: "outer" } : n)),
+    { id: "outer", type: "subflow", name: "Outer", in: [], out: [] },
+  ];
+  const user = { id: "inst2", type: "subflow:outer", z: "tab1", wires: [] };
   const cases = [
     [new Map(), /no flow file/],
     [new Map([["flows_cred.json", Buffer.from("{}")]]), /credentials file/],
@@ -247,7 +256,12 @@ test("the flows must be whole and keep the delivery subflow", () => {
     ],
     [filesOf(flows().filter((n) => n.id !== "inst1")), /delivery subflow/],
     [filesOf(disabled), /delivery subflow/],
+    [filesOf(offTab), /delivery subflow/],
+    [filesOf(nested), /delivery subflow/],
+    [filesOf([...nested, { ...user, z: "outer" }]), /delivery subflow/],
+    [filesOf([...nested, { ...user, z: "gone" }]), /delivery subflow/],
   ];
+  assert.equal(core.readFlows(filesOf([...nested, user])).length, 6);
   for (const [files, error] of cases) {
     assert.throws(() => core.readFlows(files), error);
   }

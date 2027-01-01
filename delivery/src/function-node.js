@@ -9,17 +9,17 @@ const COLORS = {
   applied: "blue",
   waiting: "blue",
   blocked: "yellow",
+  "rolled-back": "yellow",
   refused: "red",
   error: "red",
   "rollback-failed": "red",
   "changed-on-device": "yellow",
 };
 
-// A run is over after ten minutes at the latest. The mark carries its time, so
-// that one left behind by a restart does not stop the flow for good where the
-// device keeps its context in files.
-const busySince = context.get("busySince");
-if (busySince && Date.now() - busySince < 10 * 60 * 1000) return null;
+// Two runs at once would write over each other's state, so the mark holds until
+// the run ends; every request in it has a time limit. The start of this node
+// clears a mark a restart left behind.
+if (context.get("busySince")) return null;
 context.set("busySince", Date.now());
 try {
   // Settings that do not read stop the run before anything else, a
@@ -57,9 +57,13 @@ try {
       text: `${outcome.result}${version}`,
     });
     if (
-      ["refused", "error", "rollback-failed", "changed-on-device"].includes(
-        outcome.result,
-      )
+      [
+        "refused",
+        "error",
+        "rolled-back",
+        "rollback-failed",
+        "changed-on-device",
+      ].includes(outcome.result)
     )
       node.warn(outcome.message);
     node.send({ topic: "delivery", payload: outcome });

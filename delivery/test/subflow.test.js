@@ -134,10 +134,10 @@ test("the function node checks and reports through Node-RED", async (t) => {
   await node.run({ payload: "check" });
   assert.equal(node.events.sent.length, 2);
 
-  // A mark a restart left behind does not stop it for good.
+  // However long that one takes.
   node.context.set("busySince", Date.now() - 11 * 60 * 1000);
   await node.run({ payload: "check" });
-  assert.equal(node.events.sent.length, 3);
+  assert.equal(node.events.sent.length, 2);
 });
 
 test("the function node reports refusals and settings it cannot read", async () => {

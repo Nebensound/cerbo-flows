@@ -31,6 +31,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   const stateFile = path.join(settings.stateDir, "state.json");
   const previousFile = path.join(settings.stateDir, "previous-flows.json");
   const deliveredFile = path.join(settings.stateDir, "delivered-flows.json");
+  const takenFile = path.join(settings.stateDir, "deploy-taken.json");
   const watchdogFile = path.join(settings.stateDir, "watchdog.js");
 
   // One HTTP request, following redirects. The Authorization header is not
@@ -59,6 +60,9 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
           const chunks = [];
           res.on("data", (chunk) => chunks.push(chunk));
           res.on("error", reject);
+          res.on("aborted", () =>
+            reject(new Error(`the answer of ${target.origin} broke off`)),
+          );
           res.on("end", () => {
             const location = res.headers.location;
             if (
@@ -69,7 +73,16 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
                 reject(new Error(`too many redirects from ${url}`));
                 return;
               }
-              const next = new URL(location, target);
+              // Thrown in this callback, an error would end Node-RED.
+              let next;
+              try {
+                next = new URL(location, target);
+              } catch {
+                reject(
+                  new Error(`${target.origin} redirects to no valid address`),
+                );
+                return;
+              }
               const nextHeaders = { ...(options.headers || {}) };
               if (next.origin !== target.origin)
                 delete nextHeaders.Authorization;
@@ -90,6 +103,12 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
           });
         },
       );
+      // `timeout` counts silence only; an answer that trickles in ends here.
+      const limit = setTimeout(
+        () => req.destroy(new Error(`${target.origin} took too long`)),
+        settings.requestSeconds * 1000,
+      );
+      req.on("close", () => clearTimeout(limit));
       req.on("timeout", () =>
         req.destroy(new Error(`timeout on ${target.origin}`)),
       );
@@ -199,13 +218,12 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     return answer;
   }
 
-  // The version of a module in the user directory of Node-RED, which holds the
-  // state folder.
+  // The version of a module in the user directory of Node-RED.
   function installedVersion(module) {
     if (module.split("/").includes("..")) return null;
     try {
       const file = path.join(
-        path.dirname(settings.stateDir),
+        settings.userDir,
         "node_modules",
         module,
         "package.json",
@@ -362,8 +380,8 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     watchdog.unref();
 
     // From here on the running flows, this one among them, may be stopped at
-    // any moment. Unless Node-RED refuses the flows, this instance writes
-    // nothing more: a later run confirms, or the watchdog returns to the flows
+    // any moment. Unless Node-RED refuses the flows, this instance leaves the
+    // state alone and notes at most, in a file of its own, that they were taken: a later run confirms, or the watchdog returns to the flows
     // before. That holds for a request without an answer too, since nobody
     // knows what became of it.
     //
@@ -386,6 +404,8 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         message: `Node-RED gave no answer to the deploy (${error.message}); waiting for what became of it`,
       };
     }
+    if (response.status >= 200 && response.status <= 299)
+      writeAtomic(takenFile, `${JSON.stringify({ deadline })}\n`);
     if (response.status < 400 || response.status > 499) {
       return {
         result: "applied",
@@ -428,9 +448,12 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   // Whether a deploy reached Node-RED, from the flows that run now. Node-RED
   // takes a deploy whole or not at all, so one that arrived left something of
   // its changes, also when somebody changed the flows after it. One that did
-  // not left nothing, whatever somebody changed since.
+  // not left nothing, whatever somebody changed since. Where this instance
+  // lived to see Node-RED take the deploy, that counts before the comparison.
   function arrived(pending, running) {
     if (running.rev === pending.previousRev) return false;
+    const taken = readDelivered(takenFile);
+    if (taken && taken.deadline === pending.deadline) return true;
     const before = readDelivered(previousFile);
     // Confirming moves the file, so a run that was stopped there left it moved.
     const next = readDelivered(`${deliveredFile}.pending`) || readDelivered();
@@ -461,6 +484,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         version: pending.version,
         message:
           "the watchdog ended before it had put the flows before back; they are in previous-flows.json",
+        told: true,
       });
     }
     // At the deadline the watchdog decides, and the two must not both. A deploy
@@ -521,9 +545,27 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   // the interval has passed or the run is forced. `replace` allows the next
   // release to undo changes made on the device.
   async function check({ force = false, replace = false, startedAt }) {
+    // Keys that do not read stop a confirmation as well: a deploy that left the
+    // device unable to verify a package is undone by the watchdog.
+    core.parsePublicKeys(settings.publicKeys, crypto);
     const state = loadState();
     state.refused = state.refused || {};
     if (state.pending) return confirm(state, startedAt);
+
+    // The watchdog has no output of its own, so what it did is told here, once.
+    const last = state.lastResult;
+    if (
+      last &&
+      !last.told &&
+      ["rolled-back", "rollback-failed"].includes(last.result)
+    ) {
+      const result = { ...last };
+      last.told = true;
+      // A check somebody asked for follows with the next minute.
+      if (force || replace) again(state);
+      saveState(state);
+      return result;
+    }
 
     const interval = settings.intervalMinutes * 60 * 1000;
     if (
@@ -702,7 +744,8 @@ const CONFIG_KEYS = {
 // their defaults. A property left empty is taken from the device's
 // config.json where that file has it.
 function readSettings(get, now, readConfigOf) {
-  const stateDir = get("STATE_DIR") || "/data/home/nodered/.node-red/delivery";
+  const userDir = String(get("USER_DIR") || "/data/home/nodered/.node-red");
+  const stateDir = get("STATE_DIR") || `${userDir}/delivery`;
   const config = readConfigOf ? readConfigOf(String(stateDir)) : {};
   const text = (name, fallback) => {
     let value = get(name);
@@ -734,12 +777,14 @@ function readSettings(get, now, readConfigOf) {
     adminUrl: text("ADMIN_URL", "https://localhost:1881"),
     adminToken: text("ADMIN_TOKEN", ""),
     adminInsecure: text("ADMIN_VERIFY_TLS", "false") !== "true",
+    userDir,
     stateDir: String(stateDir),
     nodeBinary: text("NODE_BINARY", "node"),
     intervalMinutes: number("INTERVAL_MINUTES", "60"),
     confirmSeconds: number("CONFIRM_SECONDS", "300"),
     rollbackSeconds: 600,
     settleSeconds: 60,
+    requestSeconds: 300,
     holdUrl: text("HOLD_URL", ""),
     holdField: text("HOLD_FIELD", "running"),
     values: config.values || {},
