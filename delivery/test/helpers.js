@@ -208,6 +208,7 @@ async function fakeAdmin(initialFlows, modules = []) {
         return;
       }
       state.flows = body.flows;
+      if (state.start) state.start(body.flows);
       res.end(JSON.stringify({ rev: rev() }));
       return;
     }

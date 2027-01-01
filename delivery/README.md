@@ -106,8 +106,11 @@ Every run sends a message with the outcome in `msg.payload`: `result`,
 
 Flows are deployed with the deployment type `nodes`: Node-RED restarts the
 nodes that differ and leaves the others running, also when the watchdog returns
-to the flows before. Two things still restart more:
+to the flows before. Some things still restart more:
 
+- This subflow restarts with every deploy, as the deploy writes its name into
+  the hidden property `DEPLOY_ID`. That is how the subflow knows that the new
+  flows started; the comparisons leave the property out.
 - A change of the node `global-config` restarts every flow, whatever the
   deployment type. The list of modules the editor writes into it is therefore
   left as the device has it; only a change of its environment variables counts.
@@ -142,17 +145,19 @@ the editor itself tells them that the flows on the device have changed.
 Whether the new flows start is decided outside them: before it deploys, the
 subflow starts a watchdog as a process of its own, which outlives the deploy.
 
-- A run of this subflow confirms the deploy once it has run among the new flows
+- The subflow that came with the new flows confirms the deploy once it has run
   for a minute, counted anew after a restart of Node-RED. Flows that bring
-  Node-RED down again and again therefore never confirm.
+  Node-RED down again and again, or that Node-RED takes and does not start,
+  therefore never confirm.
 - If no confirmation comes within the confirmation time, the watchdog refuses
   the version and deploys the saved flows again. It keeps trying for ten
   minutes, since a Node-RED that keeps falling answers only for moments. No
   other release is deployed until it is done. When it does not succeed, the
   result is `rollback-failed`, and the flows to return to stay in
   `previous-flows.json` until the next deploy.
-- A deploy of which nothing runs never reached Node-RED. It is reported as an
-  error and tried again, also when somebody changed the flows meanwhile.
+- A deploy that is not on the device, because it never reached Node-RED or
+  because somebody put other flows in its place, is reported as an error and
+  tried again.
 - If Node-RED refuses the new flows, nothing changed, and the version is
   refused at once.
 
@@ -166,7 +171,6 @@ the values of the device, so only the user of Node-RED can read them.
 | `delivered-flows.json` | The flows of the version that runs, to see changes made on the device.          |
 | `previous-flows.json`  | The flows that ran before the last deploy.                                      |
 | `replaced-flows.json`  | The flows the watchdog replaced when it last returned.                          |
-| `deploy-taken.json`    | The last deploy Node-RED took while this subflow still ran.                     |
 | `watchdog.js`          | The watchdog, written before every deploy.                                      |
 | `config.json`          | What the device alone holds; written when the device is enrolled.               |
 

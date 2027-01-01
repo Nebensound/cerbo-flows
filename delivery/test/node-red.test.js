@@ -122,7 +122,15 @@ async function start(t) {
     child = childProcess.spawn(
       process.execPath,
       [path.join(NODE_RED, "red.js"), "-u", userDir],
-      { env: { ...process.env, NO_PROXY: "127.0.0.1" } },
+      {
+        env: {
+          ...process.env,
+          NO_PROXY: "127.0.0.1",
+          // No module can be installed.
+          npm_config_registry: "http://127.0.0.1:1",
+          npm_config_fetch_retries: "0",
+        },
+      },
     );
     child.stdout.on("data", (data) => log.push(String(data)));
     child.stderr.on("data", (data) => log.push(String(data)));
@@ -253,5 +261,27 @@ test(
       setTimeout(resolve, 4000);
     });
     assert.equal(r.starts(), starts);
+  },
+);
+
+test(
+  "flows that Node-RED takes and does not start are replaced by the ones before",
+  { skip: !NODE_RED, timeout: 100000 },
+  async (t) => {
+    const r = await start(t);
+    r.publish("1.0.0", r.flows(r.mark("changing", "one")));
+    await r.until("1.0.0", () => r.state().current?.version === "1.0.0");
+    // Node-RED starts nothing of a deploy that needs a module it cannot install.
+    const needy = r.mark("changing", "needy");
+    needy.libs.push({ var: "missing", module: "delivery-test-missing" });
+    r.publish("1.1.0", r.flows(needy));
+    await r.until(
+      "the return",
+      () => r.state().refused?.["1.1.0"] && r.marks().at(-1) === "one",
+    );
+    await r.until("the end", () => !r.state().pending);
+    assert.match(r.state().refused["1.1.0"], /did not confirm/);
+    assert.equal(r.state().current.version, "1.0.0");
+    assert.deepEqual(r.marks().sort(), ["one", "one", "steady"]);
   },
 );

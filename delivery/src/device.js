@@ -52,7 +52,6 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   const stateFile = path.join(settings.stateDir, "state.json");
   const previousFile = path.join(settings.stateDir, "previous-flows.json");
   const deliveredFile = path.join(settings.stateDir, "delivered-flows.json");
-  const takenFile = path.join(settings.stateDir, "deploy-taken.json");
   const watchdogFile = path.join(settings.stateDir, "watchdog.js");
 
   // One HTTP request, following redirects. The Authorization header is not
@@ -125,11 +124,13 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         },
       );
       // `timeout` counts silence only; an answer that trickles in ends here.
-      const limit = setTimeout(
+      // The timers of the sandbox would not do: Node-RED clears them when the
+      // node stops, and the run would hold the state folder on.
+      const limit = modules.timers.setTimeout(
         () => req.destroy(new Error(`${target.origin} took too long`)),
         settings.requestSeconds * 1000,
       );
-      req.on("close", () => clearTimeout(limit));
+      req.on("close", () => modules.timers.clearTimeout(limit));
       req.on("timeout", () =>
         req.destroy(new Error(`timeout on ${target.origin}`)),
       );
@@ -340,16 +341,21 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     state.replace = null;
   }
 
-  async function apply(state, release, delivered, running) {
+  async function apply(state, release, packaged, running) {
     writeAtomic(previousFile, `${JSON.stringify(running.flows)}\n`);
 
     const requestedAt = settings.now();
     const deadline = requestedAt + settings.confirmSeconds * 1000;
+    const id = String(requestedAt);
+    const delivered = {
+      ...packaged,
+      flows: core.nameDeploy(packaged.flows, id),
+    };
     state.pending = {
+      id,
       version: release.version.text,
       tag: release.tag,
       commit: delivered.manifest.commit,
-      previousRev: running.rev,
       requestedAt,
       deadline,
     };
@@ -402,7 +408,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
 
     // From here on the running flows, this one among them, may be stopped at
     // any moment. Unless Node-RED refuses the flows, this instance leaves the
-    // state alone and notes at most, in a file of its own, that they were taken: a later run confirms, or the watchdog returns to the flows
+    // state alone: a later run confirms, or the watchdog returns to the flows
     // before. That holds for a request without an answer too, since nobody
     // knows what became of it.
     //
@@ -425,7 +431,6 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         message: `Node-RED gave no answer to the deploy (${error.message}); waiting for what became of it`,
       };
     }
-    if (response.status >= 200 && response.status <= 299) noteTaken(deadline);
     if (response.status < 400 || response.status > 499) {
       return {
         result: "applied",
@@ -465,49 +470,15 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     return state;
   }
 
-  // When Node-RED took the deploy, or 0 while nobody saw that it did.
-  function takenAt(pending) {
-    const taken = readDelivered(takenFile);
-    return taken && taken.deadline === pending.deadline ? taken.at : 0;
-  }
-
-  function noteTaken(deadline) {
-    const note = { deadline, at: settings.now() };
-    writeAtomic(takenFile, `${JSON.stringify(note)}\n`);
-  }
-
-  // Whether a deploy reached Node-RED, from the flows that run now. Node-RED
-  // takes a deploy whole or not at all, so one that arrived left something of
-  // its changes, also when somebody changed the flows after it. One that did
-  // not left nothing, whatever somebody changed since. Where this instance
-  // lived to see Node-RED take the deploy, that counts before the comparison.
-  // A node that is gone proves nothing, as somebody may have deleted it: what
-  // counts is a node that runs as the release has it. A release that only
-  // deletes has none, so there all of it must run.
-  function arrived(pending, running) {
-    if (running.rev === pending.previousRev) return false;
-    if (takenAt(pending)) return true;
-    const before = readDelivered(previousFile);
-    // Confirming moves the file, so a run that was stopped there left it moved.
-    const next = readDelivered(`${deliveredFile}.pending`) || readDelivered();
-    if (!before || !next) return false;
-    const missing = new Set(core.differingNodes(running.flows, next));
-    const held = new Set(next.map((node) => node.id));
-    const sent = core.differingNodes(before, next).filter((id) => held.has(id));
-    if (sent.length === 0) return missing.size === 0;
-    return sent.some((id) => !missing.has(id));
-  }
-
-  // What became of a deploy that waits. The new flows are confirmed once this
-  // flow has run among them for a while: an instance that came up with a
-  // restart of Node-RED counts from that restart, so flows that bring Node-RED
-  // down again and again never confirm.
-  async function confirm(state, startedAt) {
+  // What became of a deploy that waits. The new flows are confirmed by an
+  // instance that came with them, once it has run for a while: Node-RED answers
+  // a deploy before it starts the nodes, so neither its answer nor the flows it
+  // returns show that they run. An instance that came up with a restart of
+  // Node-RED counts from that restart, so flows that bring Node-RED down again
+  // and again never confirm.
+  async function confirm(state, startedAt, deployId) {
     const { pending } = state;
-    // The time Node-RED took to deploy is none the new flows ran.
-    const ranFor =
-      settings.now() -
-      Math.max(pending.requestedAt, startedAt, takenAt(pending));
+    const ranFor = settings.now() - Math.max(pending.requestedAt, startedAt);
     const waiting = {
       result: "waiting",
       version: pending.version,
@@ -542,22 +513,30 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     if (
       watchdogDecides() ||
       !still ||
-      still.deadline !== pending.deadline ||
+      still.id !== pending.id ||
       still.rollbackUntil
     )
       return waiting;
-    if (!arrived(pending, running)) {
+    if (deployId !== pending.id) {
+      if (!core.holdsDeploy(running.flows, pending.id)) {
+        state.pending = null;
+        return finish(state, {
+          result: "error",
+          version: pending.version,
+          message: "the flows of the deploy are not on the device",
+        });
+      }
+      waiting.message = "the new flows are on the device and did not start";
+      if (settings.now() < pending.deadline) return waiting;
+      // The watchdog, which should have returned to the flows before, is gone.
       state.pending = null;
+      state.refused[pending.version] = waiting.message;
       return finish(state, {
-        result: "error",
+        result: "rollback-failed",
         version: pending.version,
-        message: "the deploy did not reach Node-RED; nothing of it runs",
+        message: `${waiting.message}, and the watchdog is gone; the flows before are in previous-flows.json`,
+        told: true,
       });
-    }
-    // Nobody saw Node-RED take it: the time the new flows run counts from now.
-    if (!takenAt(pending)) {
-      noteTaken(pending.deadline);
-      return waiting;
     }
     if (fs.existsSync(`${deliveredFile}.pending`))
       fs.renameSync(`${deliveredFile}.pending`, deliveredFile);
@@ -588,13 +567,18 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   // One run: see what became of a deploy, then look for a newer release when
   // the interval has passed or the run is forced. `replace` allows the next
   // release to undo changes made on the device.
-  async function check({ force = false, replace = false, startedAt }) {
+  async function check({
+    force = false,
+    replace = false,
+    startedAt,
+    deployId,
+  }) {
     // Keys that do not read stop a confirmation as well: a deploy that left the
     // device unable to verify a package is undone by the watchdog.
     core.parsePublicKeys(settings.publicKeys, crypto);
     const state = loadState();
     state.refused = state.refused || {};
-    if (state.pending) return confirm(state, startedAt);
+    if (state.pending) return confirm(state, startedAt, deployId);
 
     // The watchdog has no output of its own, so what it did is told here, once.
     const last = state.lastResult;
@@ -849,8 +833,8 @@ function readSettings(get, now, readConfigOf) {
   if (settings.channel !== "stable" && settings.channel !== "test") {
     throw new Error('CHANNEL must be "stable" or "test"');
   }
-  // A run comes every minute, and it can take three of them to see that the new
-  // flows ran for one, so a shorter time would undo flows that are well.
+  // A run comes every minute and the new flows must run for one, counted anew
+  // after a restart, so a shorter time would undo flows that are well.
   if (settings.confirmSeconds < 240)
     throw new Error("CONFIRM_SECONDS must be 240 or more");
   if (

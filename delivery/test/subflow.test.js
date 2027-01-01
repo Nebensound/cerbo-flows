@@ -8,6 +8,7 @@ const http = require("node:http");
 const https = require("node:https");
 const path = require("node:path");
 const test = require("node:test");
+const timers = require("node:timers");
 const url = require("node:url");
 const vm = require("node:vm");
 const zlib = require("node:zlib");
@@ -35,14 +36,12 @@ test("the subflow keeps its fixed identifiers", () => {
 
 // The globals a function node sees: Node-RED runs its code in a context of
 // its own that holds these and the JavaScript built-ins, not those of Node.js.
+// Its timers are left out here: Node-RED clears them when the node stops, and a
+// run must end all the same.
 const SANDBOX = {
   console,
   Buffer,
   Date,
-  setTimeout,
-  clearTimeout,
-  setInterval,
-  clearInterval,
 };
 
 // Runs the function node's body as Node-RED would: an async function in that
@@ -78,6 +77,7 @@ function functionNode(props) {
     modCrypto: crypto,
     modChildProcess: childProcess,
     modUrl: url,
+    modTimers: timers,
   };
   init(context);
   return {

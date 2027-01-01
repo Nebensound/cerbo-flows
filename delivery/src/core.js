@@ -387,14 +387,53 @@ function canonical(value) {
   return JSON.stringify(value === undefined ? null : value);
 }
 
+// The property of this subflow that names the deploy it came with.
+const DEPLOY_ID = "DEPLOY_ID";
+
+const isDelivery = (node) => node.type === `subflow:${DELIVERY_SUBFLOW_ID}`;
+
+const withoutDeployId = (env) =>
+  (env || []).filter((entry) => entry.name !== DEPLOY_ID);
+
+// The flows with the deploy named in each instance of this subflow. The change
+// makes Node-RED restart the instance with every deploy, so an instance that
+// reads this name has been started among the flows of that deploy.
+function nameDeploy(flows, id) {
+  return flows.map((node) =>
+    isDelivery(node)
+      ? {
+          ...node,
+          env: [
+            ...withoutDeployId(node.env),
+            { name: DEPLOY_ID, value: id, type: "str" },
+          ],
+        }
+      : node,
+  );
+}
+
+// Whether the flows are the ones of this deploy, also when somebody changed
+// something else in them since.
+function holdsDeploy(flows, id) {
+  return flows.some(
+    (node) =>
+      isDelivery(node) &&
+      (node.env || []).some(
+        (entry) => entry.name === DEPLOY_ID && entry.value === id,
+      ),
+  );
+}
+
 // The nodes by identifier, each as text to compare. Credentials are left out,
-// as the Admin API never returns them, and so is the list of modules the editor
-// writes into `global-config`, which changes nothing in what the flows do.
+// as the Admin API never returns them, and so are the name of the deploy and
+// the list of modules the editor writes into `global-config`, which change
+// nothing in what the flows do.
 function comparable(flows) {
   const byId = new Map();
   for (const node of flows) {
     const { credentials, ...rest } = node;
     if (rest.type === "global-config") delete rest.modules;
+    if (isDelivery(rest)) rest.env = withoutDeployId(rest.env);
     byId.set(node.id, canonical(rest));
   }
   return byId;
@@ -515,6 +554,8 @@ module.exports = {
   refuseRedacted,
   fillDeviceValues,
   differingNodes,
+  nameDeploy,
+  holdsDeploy,
   undoneChanges,
   describeNodes,
   keepModuleList,

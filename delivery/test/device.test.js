@@ -8,10 +8,12 @@ const http = require("node:http");
 const https = require("node:https");
 const path = require("node:path");
 const test = require("node:test");
+const timers = require("node:timers");
 const url = require("node:url");
 const zlib = require("node:zlib");
 
 const { createDevice, readSettings, readConfig } = require("../src/device.js");
+const { nameDeploy } = require("../src/core.js");
 const h = require("./helpers.js");
 
 const REPOSITORY = "example/installation";
@@ -24,6 +26,7 @@ const modules = {
   crypto,
   child_process: childProcess,
   url,
+  timers,
 };
 const watchdogSource = fs.readFileSync(
   path.join(__dirname, "..", "src", "watchdog.js"),
@@ -65,7 +68,24 @@ async function rig(t, overrides = {}) {
     now: () => clock,
     ...overrides.settings,
   };
-  const device = createDevice(modules, settings, { watchdogSource });
+  const created = createDevice(modules, settings, { watchdogSource });
+  // The instance that runs: each deploy the Admin API starts brings a new one.
+  const instance = { startedAt: 0, deployId: "" };
+  admin.state.start = (flows) => {
+    const own = flows.find((node) => node.id === "inst1") || {};
+    const entry = (own.env || []).find(({ name }) => name === "DEPLOY_ID");
+    instance.startedAt = clock;
+    instance.deployId = entry ? entry.value : "";
+  };
+  const device = {
+    ...created,
+    check: ({ startedAt, ...options }) =>
+      created.check({
+        ...options,
+        ...instance,
+        startedAt: Math.max(startedAt, instance.startedAt),
+      }),
+  };
   t.after(() => {
     github.server.close();
     admin.server.close();
@@ -198,8 +218,8 @@ test("a deploy the new flows confirm becomes the running version", async (t) => 
   assert.equal(outcome.result, "applied");
   const deploy = r.admin.state.deploys[0];
   assert.equal(deploy.headers["node-red-deployment-type"], "nodes");
-  assert.deepEqual(deploy.body.flows, h.flows());
   const { pending } = r.state();
+  assert.deepEqual(deploy.body.flows, nameDeploy(h.flows(), pending.id));
   assert.equal(pending.version, "1.0.0");
   const file = path.join(r.stateDir, "previous-flows.json");
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), r.before);
@@ -210,10 +230,6 @@ test("a deploy the new flows confirm becomes the running version", async (t) => 
   const state = r.state();
   state.pending.deadline = real + 10 * 60 * 1000;
   fs.writeFileSync(path.join(r.stateDir, "state.json"), JSON.stringify(state));
-  fs.writeFileSync(
-    path.join(r.stateDir, "deploy-taken.json"),
-    JSON.stringify({ deadline: state.pending.deadline, at: real }),
-  );
   assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
   r.tick(61 * 1000);
   // An instance that came up a moment ago, after a restart, waits as well.
@@ -252,7 +268,7 @@ test("flows that do not confirm are replaced by the ones before", async (t) => {
     JSON.parse(
       fs.readFileSync(path.join(r.stateDir, "replaced-flows.json"), "utf8"),
     ),
-    h.flows(),
+    r.admin.state.deploys[0].body.flows,
   );
   await h.waitFor(() => r.state().lastResult.result === "rolled-back");
   const state = r.state();
@@ -421,7 +437,7 @@ test("a deploy without an answer is judged by what became of it", async (t) => {
   r.tick(61 * 1000);
   const after = await r.device.check({ startedAt: 0 });
   assert.equal(after.result, "error");
-  assert.match(after.message, /did not reach/);
+  assert.match(after.message, /not on the device/);
   assert.equal(r.state().current ?? null, null);
   assert.deepEqual(r.state().refused, {});
 });
@@ -447,36 +463,11 @@ test("a deploy that did not arrive is not confirmed when somebody else deploys",
   r.tick(61 * 1000);
   const after = await r.device.check({ startedAt: 0 });
   assert.equal(after.result, "error");
-  assert.match(after.message, /did not reach/);
+  assert.match(after.message, /not on the device/);
   assert.equal(r.state().current ?? null, null);
   // What was delivered before stays what the device is held against.
   const file = path.join(r.stateDir, "delivered-flows.json");
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), r.before);
-});
-
-test("a deleted node does not prove that a deploy arrived", async (t) => {
-  const settings = { confirmSeconds: 300 };
-  const without = (nodes) => nodes.filter((node) => node.id !== "n1");
-  const lost = async (nodes, running) => {
-    const r = await rig(t, { settings });
-    r.publish("1.0.0", { pack: { nodes } });
-    r.admin.state.drop = true;
-    await r.device.check({ startedAt: 0 });
-    fs.rmSync(path.join(r.stateDir, "deploy-taken.json"), { force: true });
-    r.admin.state.flows = running(r.before);
-    r.tick(61 * 1000);
-    const { result } = await r.device.check({ startedAt: 0 });
-    if (result !== "waiting") return result;
-    r.tick(61 * 1000);
-    return (await r.device.check({ startedAt: 0 })).result;
-  };
-  // The release changes the tab and deletes a node, which somebody deletes too.
-  assert.equal(await lost(without(h.flows()), without), "error");
-  // A release that only deletes is there once all of it runs.
-  const onlyDeletes = without(h.flows("Before"));
-  assert.equal(await lost(onlyDeletes, without), "confirmed");
-  const more = (nodes) => [...without(nodes), { id: "late", type: "debug" }];
-  assert.equal(await lost(onlyDeletes, more), "error");
 });
 
 test("a replace that meets the report of a rollback still counts", async (t) => {
@@ -547,17 +538,22 @@ test("the time a deploy took does not count as time the new flows ran", async (t
   assert.equal((await r.device.check({ startedAt: 0 })).result, "confirmed");
 });
 
-test("a deploy nobody saw taken counts from the first sight of it", async (t) => {
+test("flows that Node-RED took and did not start are not confirmed", async (t) => {
   const r = await rig(t, { settings: { confirmSeconds: 300 } });
   r.publish("1.0.0");
+  r.admin.state.start = null;
   await r.device.check({ startedAt: 0 });
-  fs.rmSync(path.join(r.stateDir, "deploy-taken.json"));
   r.tick(61 * 1000);
-  assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
-  r.tick(59 * 1000);
-  assert.equal((await r.device.check({ startedAt: 0 })).result, "waiting");
-  r.tick(1000);
-  assert.equal((await r.device.check({ startedAt: 0 })).result, "confirmed");
+  const early = await r.device.check({ startedAt: 0 });
+  assert.equal(early.result, "waiting");
+  assert.match(early.message, /did not start/);
+  // Nobody is left to return to the flows before.
+  r.tick(400 * 1000);
+  const late = await r.device.check({ startedAt: 0 });
+  assert.equal(late.result, "rollback-failed");
+  assert.match(late.message, /previous-flows\.json/);
+  assert.equal(r.state().current ?? null, null);
+  assert.match(r.state().refused["1.0.0"], /did not start/);
 });
 
 test("what somebody deploys while the watchdog returns is kept", async (t) => {

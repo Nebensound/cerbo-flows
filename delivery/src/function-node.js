@@ -41,6 +41,7 @@ try {
       crypto: modCrypto,
       child_process: modChildProcess,
       url: modUrl,
+      timers: modTimers,
     },
     settings,
     { watchdogSource: WATCHDOG_SOURCE },
@@ -49,6 +50,7 @@ try {
     force: msg.payload === "check",
     replace: msg.payload === "replace",
     startedAt: context.get("startedAt"),
+    deployId: env.get("DEPLOY_ID"),
   });
   if (outcome) {
     const version = outcome.version ? ` ${outcome.version}` : "";
