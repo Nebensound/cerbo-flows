@@ -571,6 +571,19 @@ test("what somebody deploys while the watchdog returns is kept", async (t) => {
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), edited);
 });
 
+test("a return leaves the module list of the editor as it is", async (t) => {
+  const r = await rig(t, { settings: { rollbackSeconds: 30 } });
+  const config = { id: "global1", type: "global-config", env: [] };
+  const withList = (nodes, modules) => [...nodes, { ...config, modules }];
+  r.admin.state.flows = withList(r.before, { old: "1.0.0" });
+  r.publish("1.0.0", { pack: { nodes: withList(h.flows(), {}) } });
+  await r.device.check({ replace: true, startedAt: 0 });
+  const list = { old: "1.0.0", added: "2.0.0" };
+  r.admin.state.flows = withList(h.flows(), list);
+  await h.waitFor(() => r.state().lastResult.result === "rolled-back");
+  assert.deepEqual(r.admin.state.flows, withList(r.before, list));
+});
+
 test("a watchdog whose deploy was given up touches nothing", async (t) => {
   const r = await rig(t, { settings: { rollbackSeconds: 30 } });
   r.publish("1.0.0");

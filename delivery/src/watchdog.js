@@ -91,6 +91,18 @@ function flows(method, body) {
   });
 }
 
+// The flows before, with the list of modules the running `global-config` has:
+// any change of that node restarts every flow. The delivery flow does the same
+// (`keepModuleList` in core.js); this process runs from one file, without it.
+function flowsBefore(running) {
+  return JSON.parse(fs.readFileSync(previousFile, "utf8")).map((node) => {
+    const own =
+      node.type === "global-config" &&
+      running.find((other) => other.id === node.id && other.type === node.type);
+    return own ? { ...node, modules: own.modules } : node;
+  });
+}
+
 // What was last written as the replaced flows.
 let kept = null;
 
@@ -101,7 +113,7 @@ let kept = null;
 async function putBack() {
   const running = JSON.parse(await flows("GET"));
   if (!stateOfMine()) return false;
-  const previous = JSON.parse(fs.readFileSync(previousFile, "utf8"));
+  const previous = flowsBefore(running.flows);
   // Already back: the answer to an attempt before got lost. What that one
   // replaced stays kept.
   if (JSON.stringify(running.flows) === JSON.stringify(previous)) return true;

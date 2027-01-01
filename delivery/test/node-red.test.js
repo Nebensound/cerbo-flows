@@ -277,7 +277,7 @@ test(
     r.publish("1.1.0", r.flows(needy));
     await r.until(
       "the return",
-      () => r.state().refused?.["1.1.0"] && r.marks().at(-1) === "one",
+      () => r.marks().filter((name) => name === "one").length === 2,
     );
     await r.until("the end", () => !r.state().pending);
     assert.match(r.state().refused["1.1.0"], /did not confirm/);
