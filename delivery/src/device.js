@@ -245,17 +245,22 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     return answer;
   }
 
-  // The version of a module in the user directory of Node-RED.
+  // The version of a module in the user directory of Node-RED. One that its
+  // package.json does not name came with another module; Node-RED does not give
+  // it to a function node and would install it with npm instead.
   function installedVersion(module) {
-    if (module.split("/").includes("..")) return null;
-    try {
-      const file = path.join(
-        settings.userDir,
-        "node_modules",
-        module,
-        "package.json",
+    const read = (...names) =>
+      JSON.parse(
+        fs.readFileSync(
+          path.join(settings.userDir, ...names, "package.json"),
+          "utf8",
+        ),
       );
-      return JSON.parse(fs.readFileSync(file, "utf8")).version || null;
+    try {
+      const { dependencies } = read();
+      if (!Object.prototype.hasOwnProperty.call(dependencies, module))
+        return null;
+      return read("node_modules", module).version || null;
     } catch {
       return null;
     }
@@ -346,7 +351,12 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     state.replace = null;
   }
 
-  async function apply(state, release, packaged, running) {
+  async function apply(
+    state,
+    release,
+    { delivered: packaged, running },
+    isRunning,
+  ) {
     writeAtomic(previousFile, `${JSON.stringify(running.flows)}\n`);
 
     const requestedAt = settings.now();
@@ -410,6 +420,14 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
       });
     }
     watchdog.unref();
+    if (!isRunning()) {
+      state.pending = null;
+      return finish(again(state), {
+        result: "waiting",
+        version: release.version.text,
+        message: "this subflow was stopped before the deploy",
+      });
+    }
 
     // From here on the running flows, this one among them, may be stopped at
     // any moment. Unless Node-RED refuses the flows, this instance leaves the
@@ -633,9 +651,10 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         state.replace = release.version.text;
       delete state.replaceNext;
       step = release
-        ? await prepare(state, release)
+        ? await prepare(state, release, isRunning)
         : { outcome: await compareWithDelivered(current) };
     } catch (error) {
+      if (!isRunning()) return null;
       const version = release ? release.version.text : current;
       if (error.refuse) state.refused[version] = error.message;
       return finish(state, {
@@ -644,8 +663,11 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
         message: error.message,
       });
     }
+    // Stopped meanwhile, this run ends with nothing done: the instance after it
+    // may have other settings, and looks for itself.
+    if (step.stopped || !isRunning()) return null;
     if (step.outcome) return finish(state, step.outcome);
-    return apply(state, release, step.delivered, step.running);
+    return apply(state, release, step, isRunning);
   }
 
   // Without a newer release: whether the device still runs what was delivered.
@@ -664,8 +686,8 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
   }
 
   // Everything before the deploy. Returns the flows to deploy, or the outcome
-  // that ends the run here.
-  async function prepare(state, release) {
+  // that ends the run here, or that this instance was stopped.
+  async function prepare(state, release, isRunning) {
     const version = release.version.text;
     const outcome = (result, message, more = {}) => ({
       outcome: { result, version, message, ...more },
@@ -715,6 +737,7 @@ function createDevice(modules, settings, { watchdogSource } = {}) {
     }
 
     const running = await runningFlows();
+    if (!isRunning()) return { stopped: true };
     const flows = core.keepModuleList(filled.flows, running.flows);
     const { differing } = modulesCheck;
     if (core.differingNodes(running.flows, flows).length === 0) {

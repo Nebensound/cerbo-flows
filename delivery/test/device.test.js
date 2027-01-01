@@ -69,7 +69,18 @@ async function rig(t, overrides = {}) {
     now: () => clock,
     ...overrides.settings,
   };
-  const created = createDevice(modules, settings, { watchdogSource });
+  const watchdogs = [];
+  const spawn = (...args) => {
+    const child = childProcess.spawn(...args);
+    watchdogs.push(child);
+    if (overrides.onSpawn) overrides.onSpawn();
+    return child;
+  };
+  const created = createDevice(
+    { ...modules, child_process: { spawn } },
+    settings,
+    { watchdogSource },
+  );
   // The instance that runs: each deploy the Admin API starts brings a new one.
   const instance = { startedAt: 0, deployId: "" };
   admin.state.start = (flows) => {
@@ -88,6 +99,7 @@ async function rig(t, overrides = {}) {
       }),
   };
   t.after(() => {
+    for (const child of watchdogs) child.kill("SIGKILL");
     github.server.close();
     admin.server.close();
   });
@@ -567,6 +579,45 @@ test("an instance that was stopped while it asked confirms nothing", async (t) =
   const stopped = await r.device.check({ startedAt: 0, isRunning });
   assert.equal(stopped.result, "waiting");
   assert.equal(r.state().pending.version, "1.0.0");
+});
+
+test("a run that outlasts its instance deploys nothing", async (t) => {
+  let running = true;
+  const stop = () => {
+    running = false;
+  };
+  const isRunning = () => running;
+  const r = await rig(t, { onSpawn: stop });
+  r.publish("1.0.0");
+  r.admin.state.beforeRead = stop;
+  assert.equal(await r.device.check({ startedAt: 0, isRunning }), null);
+  assert.ok(!fs.existsSync(path.join(r.stateDir, "state.json")));
+
+  // Stopped as late as with the start of the watchdog.
+  running = true;
+  r.admin.state.beforeRead = null;
+  const late = await r.device.check({ startedAt: 0, isRunning });
+  assert.equal(late.result, "waiting");
+  assert.equal(r.state().pending, null);
+  assert.equal(r.admin.state.deploys.length, 0);
+});
+
+test("a module that only came with another one holds the release back", async (t) => {
+  const r = await rig(t);
+  const { userDir } = r.settings;
+  const folder = path.join(userDir, "node_modules", "suncalc");
+  fs.mkdirSync(folder, { recursive: true });
+  const write = (where, content) =>
+    fs.writeFileSync(path.join(where, "package.json"), JSON.stringify(content));
+  write(folder, { version: "1.9.0" });
+  write(userDir, { dependencies: {} });
+  r.publish("1.0.0", { pack: { modules: { suncalc: "1.9.0" } } });
+  const held = await r.device.check({ startedAt: 0 });
+  assert.equal(held.result, "blocked");
+  assert.match(held.message, /suncalc/);
+  write(userDir, { dependencies: { suncalc: "^1.9.0" } });
+  const next = await r.device.check({ force: true, startedAt: 0 });
+  assert.equal(next.result, "applied");
 });
 
 test("an answer to the deploy that never ends leaves time to confirm", async (t) => {

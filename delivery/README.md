@@ -73,7 +73,9 @@ once when it receives a message whose payload is `check` or `replace`.
 4. It fetches the package and its signature and verifies the signature against
    the public keys on the device. Then it reads the manifest and the flows.
 5. It makes sure that the device has every module and node type the flows use,
-   and puts the values of the device into the flows.
+   and puts the values of the device into the flows. A module a function node
+   imports must stand in the `package.json` of the user folder, as Node-RED
+   would install it with npm otherwise.
 6. It compares the flows with the running ones. The same flows need no deploy.
    Flows that would undo a change made on the device are held back.
 7. In mode `check` it stops here and reports the release as available.
